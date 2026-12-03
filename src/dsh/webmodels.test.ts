@@ -13,7 +13,7 @@ import {
   DEFAULT_WEB_LOG_PATHS,
   type RawResponse,
 } from "./webmodels.js";
-import { listDshModels, mergeDshModelIds, resetDshModelsCache } from "./models.js";
+import { listDshModels, mergeDshModelIds, resetDshModelsCache, filterToAdvertised } from "./models.js";
 
 // ── Parsing fixtures (no network) ─────────────────────────────────────────
 
@@ -397,4 +397,29 @@ test("fetchDshWebModels: all candidates rejected → one actionable error", asyn
     }),
     /均被拒/,
   );
+});
+
+// ── Web catalog ∩ ACP catalog (only runnable models reach /models) ────────
+
+test("filterToAdvertised: web-only routes are dropped, order kept", () => {
+  const web = ["od/deepseek-v4.1-flash", "antigravity/gemini-4-hydrogen", "deepseek-account/deepseek-flash"];
+  const acp = ["deepseek-official/deepseek-v4-flash", "deepseek-account/deepseek-flash"];
+  const r = filterToAdvertised(web, acp);
+  assert.deepEqual(r.models, ["deepseek-account/deepseek-flash"]);
+  assert.equal(r.dropped, 2);
+  // No advertised ids (runtime unknown) must not empty the list.
+  assert.deepEqual(filterToAdvertised(web, []), { models: web, dropped: 0 });
+});
+
+test("listDshModels: the pick list is the intersection of web and ACP", async () => {
+  resetDshModelsCache();
+  const result = await listDshModels(mkConfig({ webUrl: "http://h:1", webToken: "t" }), {
+    web: async () => ({
+      source: "web",
+      models: ["od/deepseek-v4.1-flash", "deepseek-account/deepseek-flash"],
+      note: "web ok",
+    }),
+    acp: ["deepseek-account/deepseek-flash"],
+  });
+  assert.equal(result.models.includes("od/deepseek-v4.1-flash"), false, "web-only model must not be offered");
 });

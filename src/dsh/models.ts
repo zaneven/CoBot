@@ -149,11 +149,49 @@ export interface DshModelDeps {
 }
 
 /** Layer 1 as an injectable call. */
+/** Keep only the catalog entries this machine's ACP runtime will actually accept.
+ *
+ *  The web service advertises everything the signed-in account can reach (officially
+ *  ~45 routes: `od/*`, `antigravity/*`, `deepseek-account/*` …), but the headless
+ *  `dsh --profile acp` runtime CoBot spawns advertises a much smaller set. A model
+ *  from the web-only tail is rejected by `session/set_model` and the turn dies with
+ *  an unrelated credential error, so filtering here is what keeps `/models` honest.
+ */
+export function filterToAdvertised(
+  catalogModels: string[],
+  advertised: string[],
+): { models: string[]; dropped: number } {
+  const norm = (value: string) => normalizeDshModelId(value);
+  const runnable = new Set(advertised.map(norm));
+  if (!runnable.size) return { models: catalogModels, dropped: 0 };
+  const models = catalogModels.filter((m) => runnable.has(norm(m)));
+  return { models, dropped: catalogModels.length - models.length };
+}
+
+/** ACP ids for filtering, or undefined when they cannot be learned (test seams). */
+async function advertisedModelIds(config: Config, deps: DshModelDeps): Promise<string[] | undefined> {
+  if (deps.acp !== undefined) return await resolveAcpIds(deps.acp);
+  if (deps.web !== undefined) return undefined; // a stubbed web layer has no runtime to ask
+  try {
+    return await acpAdvertisedModelIds(config);
+  } catch (err) {
+    logger.debug({ err: String(err) }, "acp catalog unavailable; keeping the unfiltered web list");
+    return undefined;
+  }
+}
+
 async function fromWeb(
   config: Config,
   deps: DshModelDeps,
 ): Promise<Pick<DshModelsList, "models" | "defaultModel" | "note" | "source"> | undefined> {
-  if (deps.web) return deps.web();
+  if (deps.web) {
+    // Test seam: use the stubbed catalog, but still honour the ACP intersection
+    // when the test supplied advertised ids.
+    const stubbed = await deps.web();
+    const advertised = deps.acp !== undefined ? await resolveAcpIds(deps.acp) : [];
+    if (!advertised.length) return stubbed;
+    return { ...stubbed, models: filterToAdvertised(stubbed.models, advertised).models };
+  }
   // Configured URL wins; otherwise recover it (and its rotating launch token)
   // from the pm2 log, so the web layer works after a restart with no config edit.
   const detected = config.dsh?.webUrl ? undefined : await (deps.detect ?? detectWebEndpoint)();
@@ -165,16 +203,22 @@ async function fromWeb(
     tokens: detected?.tokens,
     timeoutMs: config.dsh?.webTimeoutMs,
   });
-  const models = mergeDshModelIds(config.dsh?.models ?? [], catalog.models);
+  const advertised = await advertisedModelIds(config, deps);
+  const filtered = advertised?.length
+    ? filterToAdvertised(catalog.models, advertised)
+    : { models: catalog.models, dropped: 0 };
+  const models = mergeDshModelIds(config.dsh?.models ?? [], filtered.models);
+  if (!models.length) return undefined; // web listed only unrunnable routes → treat as a miss
   const failureNote = catalog.failures.length ? ` · ${catalog.failures.slice(0, 2).join(" / ")}` : "";
+  const dropNote = filtered.dropped ? `，已排除 ${filtered.dropped} 个仅 Web/Desktop 支持` : "";
   const autoNote = detected ? `，自动识别自 ${detected.source.replace(/.*\//, "")}` : "";
   return {
     models,
     defaultModel: catalog.defaultModel,
     source: "web",
     note:
-      `已从本地 dsh web 获取 ${catalog.models.length} 个模型` +
-      `（${catalog.endpoint}，${(catalog.elapsedMs / 1000).toFixed(1)}s${autoNote}，缓存 10 分钟）${failureNote}`,
+      `本地 dsh web 提供 ${catalog.models.length} 个模型，本机可运行 ${filtered.models.length} 个` +
+      `（${catalog.endpoint}，${(catalog.elapsedMs / 1000).toFixed(1)}s${autoNote}${dropNote}，缓存 10 分钟）${failureNote}`,
   };
 }
 

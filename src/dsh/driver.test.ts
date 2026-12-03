@@ -11,6 +11,8 @@ import {
   resolveModelSelection,
   acpToolResultText,
   probeDshExecutable,
+  chooseRunnableModelValue,
+  advertisedValueFor,
 } from "./driver.js";
 import { mapDshModelValue, normalizeDshModelId, parseDshModelTuple, collectDshModelIds } from "./models.js";
 import type { AcpConfigOption, AcpSessionUpdate } from "./types.js";
@@ -210,4 +212,49 @@ test("dsh: env carries the proxy and the sandbox preset", () => {
 
 test("dsh: probeDshExecutable rejects a nonexistent binary", async () => {
   assert.equal(await probeDshExecutable("/definitely/not/here/dsh"), false);
+});
+
+// ── Runnable-model fallback (a web-only pick must not kill the turn) ──────
+
+/** The shape `dsh --profile acp` advertises on this machine (measured 2026-12-03). */
+const ACP_MODEL_OPTION = {
+  id: "model",
+  currentValue: JSON.stringify(["deepseek-official", "deepseek-v4-flash"]),
+  options: [
+    {
+      group: "deepseek-official",
+      name: "DeepSeek",
+      options: [{ value: JSON.stringify(["deepseek-official", "deepseek-v4-flash"]), name: "deepseek-v4-flash" }],
+    },
+    {
+      group: "deepseek-account",
+      name: "DeepSeek Account",
+      options: [
+        { value: JSON.stringify(["deepseek-account", "deepseek-flash"]), name: "deepseek-flash" },
+        { value: JSON.stringify(["deepseek-account", "deepseek-v4-pro"]), name: "deepseek-v4-pro" },
+      ],
+    },
+  ],
+} as unknown as AcpConfigOption;
+
+test("chooseRunnableModelValue: account route wins over the API-key route", () => {
+  const value = chooseRunnableModelValue([ACP_MODEL_OPTION]);
+  assert.equal(value, JSON.stringify(["deepseek-account", "deepseek-flash"]));
+  // No model option advertised at all → nothing to choose.
+  assert.equal(chooseRunnableModelValue([]), undefined);
+});
+
+test("advertisedValueFor: only advertised ids resolve to a settable value", () => {
+  assert.equal(
+    advertisedValueFor([ACP_MODEL_OPTION], "deepseek-account/deepseek-v4-pro"),
+    JSON.stringify(["deepseek-account", "deepseek-v4-pro"]),
+  );
+  // `od/...` is a web-only route: the runtime does not advertise it at all.
+  assert.equal(advertisedValueFor([ACP_MODEL_OPTION], "od/deepseek-v4.1-flash"), undefined);
+});
+
+test("formatDshError: a rejected model option is reported as unsupported, not as credentials", () => {
+  const msg = formatDshError('Invalid params: unknown model option: ["od","deepseek-v4.1-flash"]');
+  assert.match(msg, /不在本机 dsh ACP 的支持列表/);
+  assert.doesNotMatch(msg, /缺少凭据/);
 });

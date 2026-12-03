@@ -8,7 +8,7 @@ export { buildDshEnv } from "./env.js";
 import { logger } from "../util/logger.js";
 import { getSharedDshClient, type DshAcpClient, type PermissionHandler } from "./client.js";
 import type { AcpConfigOption, AcpSessionUpdate } from "./types.js";
-import { mapDshModelValue, normalizeDshModelId } from "./models.js";
+import { mapDshModelValue, normalizeDshModelId, parseDshModelTuple } from "./models.js";
 import { readLastTurnUsage } from "./sessions.js";
 import { existsSync } from "node:fs";
 import { spawn } from "node:child_process";
@@ -53,8 +53,11 @@ export function flattenDshPrompt(text: string, media?: MediaAttachment[]): strin
 /** Friendly rewrite of the runtime's error codes (same spirit as the Claude driver). */
 export function formatDshError(text: string): string {
   if (!text) return "DeepSeek Harness 执行发生错误";
+  if (/unknown model option|model option not (found|advertised)|unsupported model/i.test(text)) {
+    return "⚠️ 该模型不在本机 dsh ACP 的支持列表（通常只有 Web/Desktop 能调）：请用 /models 选一个可运行的模型（如 deepseek-account/*）";
+  }
   if (/MISSING_CREDENTIAL|no API key/i.test(text)) {
-    return "⚠️ DeepSeek Harness 缺少凭据：请在 dsh 的 Web/Desktop 里登录 DeepSeek 账号，或为 Bot 设置 DEEPSEEK_API_KEY 环境变量";
+    return "⚠️ DeepSeek Harness 缺少凭据：`deepseek-official` 路由需要 DEEPSEEK_API_KEY；改用 /models 里的 deepseek-account/* 可复用 dsh 已有的账号登录";
   }
   if (/Authentication Fails|invalid api key|"AUTH"|401/i.test(text)) {
     return "⚠️ DeepSeek API 鉴权失败 (401)：API Key 无效或已过期，请检查 DEEPSEEK_API_KEY / dsh 账号登录状态";
@@ -241,6 +244,51 @@ function collectModelValues(option: AcpConfigOption | undefined): string[] {
 }
 
 /**
+ * Pick a model the runtime will actually accept when none was chosen (or when the
+ * chosen one was rejected).
+ *
+ * `deepseek-account/*` routes carry the account login stored in
+ * `~/.dsh/.credentials.yaml`, while the `deepseek-official` route needs a
+ * `DEEPSEEK_API_KEY` in the environment — so the account routes are preferred;
+ * otherwise a turn started with no model falls straight into a credential error.
+ */
+const PROVIDER_PREFERENCE = ["deepseek-account", "deepseek-official"];
+
+export function chooseRunnableModelValue(options: AcpConfigOption[]): string | undefined {
+  const modelOpt = options.find((o) => o.id === "model");
+  const entries = (modelOpt as { options?: unknown } | undefined)?.options;
+  const values: string[] = [];
+  const walk = (nodes: unknown): void => {
+    if (!Array.isArray(nodes)) return;
+    for (const node of nodes) {
+      if (!node || typeof node !== "object") continue;
+      const n = node as { value?: unknown; options?: unknown };
+      if (typeof n.value === "string") {
+        // Bare ids are passed through; a tuple like `["provider","model"]` is enumerable.
+        if (!values.includes(n.value)) values.push(n.value);
+      } else {
+        walk(n.options);
+      }
+    }
+  };
+  walk(entries);
+  for (const provider of PROVIDER_PREFERENCE) {
+    const hit = values.find((v) => parseDshModelTuple(v)?.[0] === provider);
+    if (hit) return hit;
+  }
+  return values[0];
+}
+
+/** Advertised value for a requested id, or undefined when it is not advertised. */
+export function advertisedValueFor(options: AcpConfigOption[], id: string | undefined): string | undefined {
+  if (!id) return undefined;
+  const modelOpt = options.find((o) => o.id === "model");
+  const advertised = collectModelValues(modelOpt);
+  const match = advertised.find((v) => normalizeDshModelId(v) === normalizeDshModelId(id));
+  return match;
+}
+
+/**
  * The model a run actually used, for the init event / audit row.
  *
  * `requested` is the chat/config pick (may be undefined = "no model specified"),
@@ -315,20 +363,49 @@ export async function* runDsh(params: RunParams): AsyncGenerator<DriverEvent> {
     if (!sessionId) throw new Error("dsh returned no session id");
 
     const options = opened.configOptions ?? client.configOptions();
-    const modelValue = resolveModelSelection(params.model, options);
+    let modelValue = resolveModelSelection(params.model, options);
+    let rejectedModel: string | undefined;
     if (modelValue) {
-      await client.setModel(sessionId, modelValue).catch((err: unknown) => {
-        logger.warn({ err: String(err), model: params.model }, "dsh model selection rejected");
-      });
+      try {
+        await client.setModel(sessionId, modelValue);
+      } catch (err: unknown) {
+        // The web catalog can advertise routes this runtime does not own; the
+        // runtime rejects them and the turn would otherwise die ~2s later on an
+        // unrelated credential error. Fail over to a route it accepts instead.
+        rejectedModel = params.model ?? normalizeDshModelId(modelValue);
+        logger.warn(
+          { err: String(err), model: rejectedModel },
+          "dsh model selection rejected by the runtime; falling back to a runnable default",
+        );
+        modelValue = undefined;
+      }
     }
+    if (!modelValue) {
+      // No model picked (or the pick was rejected): set a route the runtime owns.
+      // The runtime's own default can be the `deepseek-official` API-key route,
+      // which needs DEEPSEEK_API_KEY in the bot's env and is not present usually.
+      const fallback = chooseRunnableModelValue(client.configOptions());
+      if (fallback) {
+        const applied = await client
+          .setModel(sessionId, fallback)
+          .then(() => true)
+          .catch((err: unknown) => {
+            logger.warn({ err: String(err), model: normalizeDshModelId(fallback) }, "dsh fallback model rejected");
+            return false;
+          });
+        if (applied) modelValue = fallback;
+      }
+    }
+    const actualModel = describeDshRunModel(params.model, modelValue, client.configOptions());
+    const initModel =
+      rejectedModel && modelValue ? `${actualModel}（已回退：所选 ${rejectedModel} 本机 ACP 不支持）` : actualModel;
+
+    yield { kind: "init", sessionId, cwd: params.cwd, model: initModel };
     if (params.dshEffort) {
       await client.setReasoningEffort(sessionId, params.dshEffort).catch((err: unknown) => {
         logger.warn({ err: String(err), effort: params.dshEffort }, "dsh reasoning effort rejected");
       });
     }
-    const actualModel = describeDshRunModel(params.model, modelValue, options);
-
-    yield { kind: "init", sessionId, cwd: params.cwd, model: actualModel };
 
     // Updates must be wired BEFORE the prompt: ACP pushes live and never replays,
     // so a bridge attached late would silently drop the opening rounds.
