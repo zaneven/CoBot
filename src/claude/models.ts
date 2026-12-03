@@ -35,6 +35,9 @@ export interface SwitchableModels {
   defaultModel?: string;
   /** One-line note about how the list was obtained, for the /models status. */
   note: string;
+  /** Which discovery layer answered, for engines with more than one source
+   *  (dsh: "web" | "acp" | "static"). Absent for single-source engines. */
+  source?: string;
 }
 
 /** Ask a freshly spawned (parked) CLI session for its model list. The prompt

@@ -79,6 +79,15 @@ export interface DshConfig {
    *  writes inside the project; danger-full-access drops confinement. */
   permissionMode?: string; // DSH_PERMISSION_MODE
   timeoutMs: number;      // DSH_TASK_TIMEOUT_MS
+  /** Base URL of the local `dsh --profile web` service (e.g.
+   *  http://100.66.91.89:3080). Set = the web catalog becomes the first source
+   *  for /models; unset = the whole web layer is skipped. */
+  webUrl?: string;        // DSH_WEB_URL
+  /** Launch token of the running web service — the `?token=` value printed by
+   *  `dsh web: <url>`. Exchanged once for a signed browser cookie. Never logged. */
+  webToken?: string;      // DSH_WEB_TOKEN
+  /** Web discovery timeout (ms). */
+  webTimeoutMs: number;   // DSH_WEB_TIMEOUT_MS
 }
 
 export interface Config {
@@ -166,6 +175,9 @@ export interface YamlConfig {
     autoApprove?: boolean;
     permissionMode?: string;
     timeoutMs?: number;
+    webUrl?: string;
+    webToken?: string;
+    webTimeoutMs?: number;
   };
   telegram?: {
     botToken?: string;
@@ -406,6 +418,11 @@ export function loadConfig(configPath = resolve(process.cwd(), "config.yaml")): 
     autoApprove: (process.env.DSH_AUTO_APPROVE ?? (yaml.dsh?.autoApprove ?? true).toString()) === "true",
     permissionMode: envStr("DSH_PERMISSION_MODE") ?? yaml.dsh?.permissionMode,
     timeoutMs: Number(process.env.DSH_TASK_TIMEOUT_MS ?? yaml.dsh?.timeoutMs ?? taskTimeoutMs),
+    webUrl: envStr("DSH_WEB_URL") ?? yaml.dsh?.webUrl,
+    // A token is a secret: never log it, and treat an empty string as unset so a
+    // stray `webToken: ""` in the template can't shadow the env var.
+    webToken: envStr("DSH_WEB_TOKEN") ?? yaml.dsh?.webToken,
+    webTimeoutMs: envNum("DSH_WEB_TIMEOUT_MS") ?? yaml.dsh?.webTimeoutMs ?? 5000,
   };
 
   return {

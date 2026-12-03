@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { InlineKeyboard, Context } from "grammy";
-import { renderProjectsKeyboard, renderApprovalKeyboard, handleApprove, handleApproveModeCallback, handleBot, buildActionKeyboard, renderModelsKeyboard, handleModels, handleModelCallback, renderEngineKeyboard, handleEngine, handleEngineCallback } from "./commands.js";
+import { renderProjectsKeyboard, renderApprovalKeyboard, handleApprove, handleApproveModeCallback, handleBot, buildActionKeyboard, renderModelsKeyboard, handleModels, handleModelCallback, renderEngineKeyboard, handleEngine, handleEngineCallback, shouldPromptDshModel, dshModelPromptText, resetDshModelPromptThrottle } from "./commands.js";
 
 // grammY's InlineKeyboard instance carries the built grid on `.inline_keyboard`.
 type Button = { text?: string; callback_data?: string };
@@ -524,3 +524,43 @@ test("handleEngineCallback switches to agy and answers query", async () => {
 });
 
 
+
+// -- dsh "no model specified" prompt (pure helpers) --
+
+test("shouldPromptDshModel: only dsh without a model, once per window", () => {
+  const NOW = 1_000_000;
+  assert.equal(shouldPromptDshModel({ engine: "claude", model: undefined, lastPromptedAt: undefined, now: NOW }), false);
+  assert.equal(shouldPromptDshModel({ engine: "dsh", model: "od/x", lastPromptedAt: undefined, now: NOW }), false);
+  assert.equal(shouldPromptDshModel({ engine: "dsh", model: undefined, lastPromptedAt: undefined, now: NOW }), true);
+  assert.equal(shouldPromptDshModel({ engine: "dsh", model: undefined, lastPromptedAt: NOW - 60_000, now: NOW }), false);
+  assert.equal(shouldPromptDshModel({ engine: "dsh", model: undefined, lastPromptedAt: NOW - 10 * 60 * 1000, now: NOW }), true);
+});
+
+test("dshModelPromptText: discovery success names the source and offers codes", () => {
+  const text = dshModelPromptText(["od/a", "od/b"], "已经从本地 dsh web 获取 2 个模型", undefined, "web");
+  assert.match(text, /未指定模型/);
+  assert.match(text, /本地 dsh web/);
+  assert.match(text, /默认/);
+  assert.match(text, /\/models <模型ID>/);
+});
+
+test("dshModelPromptText: the source line says which layer answered", () => {
+  assert.match(dshModelPromptText(["a"], "n", undefined, "web"), /本地 dsh web 当前可用/);
+  assert.match(dshModelPromptText(["a"], "n", undefined, "acp"), /dsh web 不可用.*ACP/);
+  assert.match(dshModelPromptText(["a"], "n", undefined, "static"), /curated/);
+});
+
+test("dshModelPromptText: failure explains in one line and keeps the task running", () => {
+  const text = dshModelPromptText([], "", "HTTP 401，token 可能已过期");
+  assert.match(text, /无法获取本地 dsh web 的模型列表/);
+  assert.match(text, /HTTP 401/);
+  assert.match(text, /继续/);
+  assert.match(text, /\/models <模型ID>/);
+  assert.doesNotMatch(text, /已取消|已中止/);
+});
+
+test("dshModelPromptText: empty catalog without error still tells the user how to set one", () => {
+  const text = dshModelPromptText([], "");
+  assert.match(text, /没有可选的模型/);
+  assert.match(text, /\/models/);
+});

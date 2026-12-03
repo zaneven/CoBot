@@ -69,6 +69,13 @@ dsh:
   # models: []                     # extra curated entries for /models (env: DSH_MODELS)
   # effort: "high"                 # reasoning effort: off|low|high|max (env: DSH_EFFORT)
   # permissionMode: ""             # sandbox preset; unset = auto by approval mode (env: DSH_PERMISSION_MODE)
+  # Leave these unset and the web layer still works: when `webUrl` is missing,
+  # CoBot recovers the URL *and* the launch token from the service's own pm2 log
+  # (`~/.dsh/logs/web/pm2-out.log`); the token rotates on every restart, so
+  # auto-detection beats a pasted copy. Set them only to pin a fixed endpoint.
+  # webUrl: "http://127.0.0.1:3080" # local `dsh --profile web` base URL (env: DSH_WEB_URL)
+  # webToken: ""                  # explicit `?token=`; omit to read the newest one from the launch log
+  # webTimeoutMs: 5000            # web discovery timeout (env: DSH_WEB_TIMEOUT_MS)
   autoApprove: true                  # auto-approve ACP permission prompts (env: DSH_AUTO_APPROVE)
   timeoutMs: 600000                  # task timeout in ms (env: DSH_TASK_TIMEOUT_MS)
 

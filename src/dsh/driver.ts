@@ -241,6 +241,26 @@ function collectModelValues(option: AcpConfigOption | undefined): string[] {
 }
 
 /**
+ * The model a run actually used, for the init event / audit row.
+ *
+ * `requested` is the chat/config pick (may be undefined = "no model specified"),
+ * `applied` is the ACP value the runtime accepted, when the switch succeeded.
+ * With neither, report the runtime's own advertised default selection rather
+ * than a vague label — the user asked to see which model is actually in play.
+ */
+export function describeDshRunModel(
+  requested: string | undefined,
+  applied: string | undefined,
+  options: AcpConfigOption[],
+): string {
+  if (applied) return normalizeDshModelId(applied);
+  if (requested) return requested;
+  const current = (options.find((o) => o.id === "model") as { currentValue?: string } | undefined)?.currentValue;
+  if (typeof current === "string" && current.trim()) return normalizeDshModelId(current);
+  return "dsh 默认（未指定，由运行时决定）";
+}
+
+/**
  * Drive one DeepSeek Harness turn over ACP, yielding {@link DriverEvent}s.
  *
  * The runtime is shared process-wide; each run owns one ACP session (new, or the
@@ -306,7 +326,7 @@ export async function* runDsh(params: RunParams): AsyncGenerator<DriverEvent> {
         logger.warn({ err: String(err), effort: params.dshEffort }, "dsh reasoning effort rejected");
       });
     }
-    const actualModel = modelValue ? normalizeDshModelId(modelValue) : (params.model || "dsh 默认");
+    const actualModel = describeDshRunModel(params.model, modelValue, options);
 
     yield { kind: "init", sessionId, cwd: params.cwd, model: actualModel };
 

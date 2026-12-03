@@ -9,7 +9,7 @@ import type { CronManager } from "../scheduler/cron.js";
 import { listAgentSessions, listAllAgentSessions, findAgentSession, listAgentModels } from "../driver/index.js";
 import { probeDshExecutable } from "../dsh/driver.js";
 import type { SwitchableModels } from "../claude/models.js";
-import { submitInteractive } from "./runs.js";
+import { submitInteractive, resolveEngineModel } from "./runs.js";
 import { dialogManager } from "./dialog.js";
 import { runBotCtl, tailBotLog, type BotCtlAction } from "./ctl.js";
 import { getSuggestion } from "./nextActions.js";
@@ -449,9 +449,105 @@ export async function handleText(ctx: Context, config: Config, store: Store, reg
     await ctx.reply("No project selected. Use /projects to pick one.");
     return;
   }
+  // dsh with no model for this chat: tell the user which models the local dsh
+  // web service offers and let them pick — fire-and-forget, so the task below
+  // starts immediately with the runtime default and never waits on discovery.
+  const { engine, model } = resolveEngineModel(store, config, chatId);
+  if (engine === "dsh" && !model) {
+    void promptDshModelChoice({ api: ctx.api, chatId, config, store });
+  }
   // Non-blocking: runs now if idle, else enqueues. grammY's update loop isn't
   // held, so /stop and /queue stay responsive while a task streams.
   submitInteractive({ api: ctx.api, chatId, prompt: { text }, displayText: text, config, registry, store });
+}
+
+// ── dsh: "no model specified" prompt ────────────────────────────────────
+
+/** Don't re-prompt on every message; one nudge per chat per window is enough. */
+const DSH_MODEL_PROMPT_TTL_MS = 10 * 60 * 1000;
+const dshModelPromptedAt = new Map<number, number>();
+
+/** Test seam: forget which chats were nudged. */
+export function resetDshModelPromptThrottle(): void {
+  dshModelPromptedAt.clear();
+}
+
+/** Pure throttle decision: prompt only for dsh with no model, once per window. */
+export function shouldPromptDshModel(opts: {
+  engine: EngineBackend;
+  model: string | undefined;
+  lastPromptedAt: number | undefined;
+  now: number;
+}): boolean {
+  if (opts.engine !== "dsh" || opts.model) return false;
+  return opts.lastPromptedAt === undefined || opts.now - opts.lastPromptedAt >= DSH_MODEL_PROMPT_TTL_MS;
+}
+
+/** One line naming the discovery layer that produced `models`. */
+export function dshModelSourceLine(source: string | undefined): string {
+  if (source === "acp") return "本地 dsh web 不可用，以下是从 dsh 运行时（ACP）获取的模型：";
+  if (source === "static") return "本地 dsh web 与运行时均不可用，以下是配置里 curated 的模型：";
+  return "以下是本地 dsh web 当前可用的模型：";
+}
+
+/** Build the nudge text; `models` empty + `error` set = discovery failed. */
+export function dshModelPromptText(models: string[], note: string, error?: string, source?: string): string {
+  if (error) {
+    return (
+      `⚠️ 未指定模型，且无法获取本地 dsh web 的模型列表（${error}）。\n` +
+      `本条任务将按 dsh 运行时默认模型继续跑，不会卡住。\n` +
+      `可用 /models <模型ID> 手动指定；/models 可查看当前列表。`
+    );
+  }
+  if (!models.length) {
+    return `⚠️ 未指定模型，本地 dsh web 也没有可选的模型。本条任务将按 dsh 运行时默认继续；可用 /models <模型ID> 手动指定。`;
+  }
+  return (
+    `🧠 未指定模型：本 chat 还没选模型，本条任务先用 dsh 运行时默认跑。\n` +
+    `${dshModelSourceLine(source)}点按钮切换（下一条任务生效），或直接 /models <模型ID>。\n` +
+    `${note}`
+  );
+}
+
+/**
+ * Send the dsh "no model" nudge with the shared /models keyboard. Discovery is
+ * best-effort: any failure is reported in one line and the task is untouched.
+ */
+async function promptDshModelChoice(opts: {
+  api: Context["api"];
+  chatId: number;
+  config: Config;
+  store: Store;
+}): Promise<void> {
+  const { api, chatId, config, store } = opts;
+  const now = Date.now();
+  if (!shouldPromptDshModel({ engine: "dsh", model: undefined, lastPromptedAt: dshModelPromptedAt.get(chatId), now })) return;
+  dshModelPromptedAt.set(chatId, now);
+
+  let models: string[] = [];
+  let note = "";
+  let source: string | undefined;
+  let error: string | undefined;
+  try {
+    const discovered = await listAgentModels(config, "dsh");
+    models = discovered.models;
+    note = discovered.note;
+    source = discovered.source;
+  } catch (err) {
+    error = String(err instanceof Error ? err.message : err).split("\n")[0]!.slice(0, 120);
+  }
+  if (!error && !models.length) error = "dsh 未返回任何模型";
+
+  try {
+    const text = dshModelPromptText(models, note, error, source);
+    if (models.length) {
+      await api.sendMessage(chatId, text, { reply_markup: renderModelsKeyboard(models, store.getBinding(chatId)?.model ?? null) });
+    } else {
+      await api.sendMessage(chatId, text);
+    }
+  } catch (err) {
+    logger.debug({ err: String(err) }, "dsh model prompt send failed");
+  }
 }
 
 /**

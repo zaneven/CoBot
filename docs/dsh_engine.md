@@ -31,7 +31,8 @@ surfaces; CoBot uses **ACP** (`dsh --profile acp`):
 | --- | --- |
 | `client.ts` | Long-lived ACP client: spawn, JSON-RPC framing, per-session update fan-out, permission answers, cancel. |
 | `driver.ts` | `runDsh` generator → `DriverEvent`s; prompt/media flattening, model/effort selection, error mapping. |
-| `models.ts` | `/models` catalog from ACP's advertised `model` config option. |
+| `models.ts` | `/models` catalog: local dsh web → ACP-advertised → curated static. |
+| `webmodels.ts` | The local `dsh --profile web` catalog client: `/connect?token=` → signed cookie → `POST /api/session/modelCatalog` RPC. Also recovers URL + token from the service's pm2 launch log, so discovery keeps working after a restart rotates the token. |
 | `sessions.ts` | `/sessions` listing (ACP list + log-derived titles) and per-turn usage read-back. |
 
 The runtime is a **single resident child process** shared by every chat: ACP
@@ -128,3 +129,19 @@ Env equivalents: `DSH_PATH`, `DSH_MODEL`, `DSH_MODELS`, `DSH_EFFORT`,
   tool inputs are mapped, so the task panel still works).
 - `/sessions` has no reliable timestamps on the ACP side; ordering uses the log
   mtime.
+
+## 零配置的模型发现（默认行为）
+
+`/models` 的第一层是本地 `dsh --profile web` 服务，**不需要在 config.yaml 里写任何东西**：
+
+1. `dsh.webUrl` 未配置时，CoBot 扫描 `~/.dsh/logs/web/pm2-out.log`（再退到 `pm2-err.log`），
+   从最后一条 `dsh web: <url>?token=` 启动行里恢复 URL 与该进程的启动 token；
+2. 启动 token **每次重启都会变**，日志里会累积多个，按「最新优先」逐个试 `/connect`，
+   第一个被接受的即为当前 token（全部被拒才报错，且报错里给出下一步动作）；
+3. 拿到 cookie 后调 `session/modelCatalog`（`/api/remote.mux` 上的 RPC，不是 REST），
+   把 `groups[].models[]` 展平成 `provider/model`；
+4. 成功则缓存 10 分钟（失败 60 秒），`/models` 的 note 会标出来源：
+   `已从本地 dsh web 获取 N 个模型（endpoint，耗时，自动识别自 pm2-out.log）`；
+5. 任一层失败都降级到 ACP advertised catalog → `config.dsh.models` 静态列表，run 路径不被打断。
+
+用 `DSH_WEB_URL` / `DSH_WEB_TOKEN` 显式指定时，日志扫描被跳过（固定端点的场景用这个）。

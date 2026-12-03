@@ -33,6 +33,7 @@ function makeConfig(port: number): Config {
       models: [],
       autoApprove: true,
       timeoutMs: 600000,
+      webTimeoutMs: 5000,
     },
     admin: {
       enabled: true,
