@@ -25,13 +25,14 @@ export interface BotCommandDef {
 
 export const BOT_COMMANDS: readonly BotCommandDef[] = [
   { command: "start", usage: "/start", description: "show the welcome / command list" },
+  { command: "engine", usage: "/engine [claude|opencode|agy|dsh|default]", description: "切换引擎（claude/agy/opencode/dsh）" },
+  { command: "models", usage: "/models [<id>|off]", description: "切换模型（按钮选本机可用）" },
   { command: "projects", usage: "/projects", description: "list dev-root projects (tap to switch)" },
   { command: "project", usage: "/project <name>", description: "switch active project by name" },
   { command: "bind", usage: "/bind <path>", description: "bind to an explicit path" },
   { command: "unbind", usage: "/unbind", description: "unbind this chat from its project" },
   { command: "new", usage: "/new", description: "start a fresh session" },
   { command: "auto", usage: "/auto [off]", description: "persistent auto session mode" },
-  { command: "engine", usage: "/engine [claude|opencode|agy|dsh|default]", description: "switch backend agent engine" },
   { command: "sessions", usage: "/sessions [all]", description: "list agent sessions (tap to switch)" },
   { command: "switch", usage: "/switch <id>", description: "switch the active session by id" },
   { command: "stop", usage: "/stop", description: "interrupt the running task" },
@@ -41,7 +42,6 @@ export const BOT_COMMANDS: readonly BotCommandDef[] = [
   { command: "cron", usage: "/cron <5-field cron> | <prompt>", description: "schedule a task" },
   { command: "context", usage: "/context", description: "last turn's context window usage"},
   { command: "skills", usage: "/skills", description: "browse and select skills" },
-  { command: "models", usage: "/models [<id>|off]", description: "pick the model (buttons)" },
   { command: "approve", usage: "/approve auto|interactive", description: "tool-call approval mode" },
   { command: "bot", usage: "/bot <start|stop|restart|status|install>", description: "control the bot (--watch for hot-reload)" },
   { command: "restart", usage: "/restart", description: "restart the bot (keeps current launch mode)" },
