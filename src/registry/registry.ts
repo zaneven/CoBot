@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Store, RunningTask } from "../store/db.js";
+import type { Store, RunningTask, QueuedTask } from "../store/db.js";
 import type { PromptInput } from "../claude/types.js";
 import { persistMedia, loadMedia, removeMediaDir } from "../util/mediaStore.js";
 
@@ -45,6 +45,8 @@ export interface QueueItem {
   projectPath?: string | null;
   origin?: "interactive" | "cron";
   cronJobId?: string | null;
+  /** Initial wait reason when the item is queued already blocked (M2). */
+  waitReason?: string | null;
 }
 
 /** A dequeued queue entry, ready to run (media buffers already read back). */
@@ -82,6 +84,21 @@ export class Registry {
   ) {
     this.botId = opts.botId ?? "default";
     this.defaults = opts.defaults ?? {};
+  }
+
+  /** Cross-bot registry lookup installed once at startup (see setPeerRegistries). */
+  private peerSource?: () => Registry[];
+  /** Install a provider for all registries in this process. The M2 gate needs
+   *  every bot's running tasks, not just this registry's own, to enforce a
+   *  process-wide cap. Unset (tests) = only this registry is considered. */
+  setPeerRegistries(fn: (() => Registry[]) | undefined): void {
+    this.peerSource = fn;
+  }
+
+  /** Active runs across every bot in this process (falls back to this one). */
+  private allActiveRefs(): Array<{ botId: string; projectPath: string }> {
+    const regs = this.peerSource?.() ?? [this];
+    return regs.flatMap((r) => r.activeProjectRefs());
   }
 
   isActive(chatId: number): boolean {
@@ -237,6 +254,7 @@ export class Registry {
       origin: item.origin ?? "interactive",
       cronJobId: item.cronJobId ?? null,
       createdAt: Date.now(),
+      waitReason: item.waitReason ?? null,
     }, this.botId);
     return this.store.queueLength(chatId, this.botId);
   }
@@ -268,8 +286,70 @@ export class Registry {
   }
 
   /** Snapshot of queued items (for /queue display). Does not mutate. */
-  queuedItems(chatId: number): { displayText: string }[] {
-    return this.store.queuedTasks(chatId, this.botId).map((t) => ({ displayText: t.displayText }));
+  queuedItems(chatId: number): { displayText: string; waitReason?: string | null; projectPath?: string | null }[] {
+    return this.store.queuedTasks(chatId, this.botId).map((t) => ({
+      displayText: t.displayText,
+      waitReason: t.waitReason ?? null,
+      projectPath: t.projectPath ?? null,
+    }));
+  }
+
+  /** Configured process-wide parallel cap (set at startup; undefined in tests). */
+  maxParallelTasks: number | undefined = undefined;
+
+  // ---- cross-chat / cross-bot queue (M2 concurrency gate) ----
+
+  /** Run a function synchronously after any run in this process finishes.
+   *  Set once per registry at startup; a no-op when unset (tests). */
+  private crossDrain?: (() => void) | undefined;
+  setCrossDrain(fn: (() => void) | undefined): void {
+    this.crossDrain = fn;
+  }
+  /** Trigger the process-wide drain (safe to call from any run's finish path). */
+  requestCrossDrain(): void {
+    this.crossDrain?.();
+  }
+
+  /** Active refs for just this registry, or every bot's when peers are wired. */
+  activeRefs(): Array<{ botId: string; projectPath: string }> {
+    return this.allActiveRefs();
+  }
+
+  /** Every active run in THIS registry (one bot's chats). */
+  activeProjectRefs(): Array<{ botId: string; projectPath: string }> {
+    return [...this.active.values()].map((r) => ({ botId: this.botId, projectPath: r.projectPath }));
+  }
+
+  /** Active run for a chat in THIS registry (gate decision input). */
+  activeForChat(chatId: number): { botId: string; projectPath: string } | undefined {
+    const r = this.active.get(chatId);
+    return r ? { botId: this.botId, projectPath: r.projectPath } : undefined;
+  }
+
+  /** Read this bot's whole persisted queue in strict FIFO order. */
+  listQueued(): QueuedTask[] {
+    return this.store.listQueuedAll(this.botId);
+  }
+
+  /** Remove one persisted queued row (the drainer starts it itself). */
+  removeQueued(id: string): void {
+    this.store.deleteQueuedTask(id);
+  }
+
+  /** Record why a queued row is still waiting. */
+  setWaitReason(id: string, reason: string): void {
+    this.store.updateQueueWaitReason(id, reason);
+  }
+
+  /** Read media buffers back for an already-popped/selected queue row. */
+  loadQueuedPrompt(task: QueuedTask): PromptInput {
+    const media = loadMedia(task.media, this.opts.mediaDir ?? "");
+    return { text: task.prompt, ...(media ? { media } : {}) };
+  }
+
+  /** Remove a queued row's temp media files once it has been started. */
+  cleanQueuedMedia(id: string): void {
+    removeMediaDir(id, this.opts.mediaDir ?? "");
   }
 
   // ---- auto mode (in-memory, resets on restart) ----

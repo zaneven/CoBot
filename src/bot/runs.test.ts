@@ -2,7 +2,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { Store } from "../store/db.js";
 import { Registry } from "../registry/registry.js";
-import { submitInteractive, runTurn, runOne, resolveEngineModel, shouldSendFinalAnswer, buildTraceReply, isRetryableError, isCorruptedResumeError, isMachineLogNoise } from "./runs.js";
+import { submitInteractive, runTurn, runOne, resolveEngineModel, shouldSendFinalAnswer, buildTraceReply, isRetryableError, isCorruptedResumeError, isMachineLogNoise, drainAllQueued } from "./runs.js";
 import type { Config } from "../config.js";
 import type { PromptInput, DriverEvent } from "../claude/types.js";
 
@@ -348,4 +348,141 @@ test("runOne: persists engine and model onto the audit log", async () => {
   assert.equal(logs.length, 1);
   assert.equal(logs[0]!.engine, "opencode");
   assert.equal(logs[0]!.model, "gpt-5");
+});
+
+// ── drainAllQueued (M2 concurrency gate) ────────────────────────────────〰〰〰〰
+
+/** Config with the M2 gate fields; MINIMAL_CONFIG predates the gate and must
+ *  keep working (the gate defaults to 3 when concurrency is absent). */
+function gateConfig(maxParallelTasks: number, bots?: Array<{ id: string; maxParallelTasks?: number }>): Config {
+  return {
+    ...MINIMAL_CONFIG,
+    telegramBots: (bots ?? [{ id: "default" }]).map((b) => ({
+      id: b.id,
+      token: "t",
+      allowedUsers: new Set<number>(),
+      ...(b.maxParallelTasks !== undefined ? { maxParallelTasks: b.maxParallelTasks } : {}),
+    })),
+    concurrency: { maxParallelTasks, projectLock: "serialize" },
+  } as Config;
+}
+
+/** A fake driver that records the cwd and ends immediately. */
+function quickDriver(capture: { calls: string[] }) {
+  return async function* (params: { cwd: string }): AsyncGenerator<DriverEvent> {
+    capture.calls.push(params.cwd);
+    yield { kind: "init", sessionId: "drain-s", cwd: params.cwd, model: "m" };
+    yield { kind: "done", text: "", isError: false, aborted: false };
+  };
+}
+
+/** Fresh stub telegram api for drain tests (records messages). */
+function makeApi(): StubApi {
+  return new StubApi();
+}
+
+test("drainAllQueued: skips a project-busy head and starts the runnable row behind it", () => {
+  const reg2 = new Registry(store, { botId: "default" });
+  store.upsertBinding(100, "/projA", null);
+  store.upsertBinding(200, "/projB", null);
+
+  // Chat 100 is active on project A (the busy project).
+  reg2.start(100, "/projA", null, { text: "running" }, "running");
+  // Queue, oldest first: project A (blocked), project B (runnable).
+  reg2.enqueue(300, { prompt: { text: "a-task" }, displayText: "a-task", projectPath: "/projA" });
+  reg2.enqueue(200, { prompt: { text: "b-task" }, displayText: "b-task", projectPath: "/projB" });
+  const rows = store.listQueuedAll("default");
+  (store as any).db.prepare("UPDATE queued_tasks SET created_at = 1 WHERE id = ?").run(rows.find((r) => r.displayText === "a-task")!.id);
+  (store as any).db.prepare("UPDATE queued_tasks SET created_at = 2 WHERE id = ?").run(rows.find((r) => r.displayText === "b-task")!.id);
+
+  const capture = { calls: [] as string[] };
+  drainAllQueued({
+    config: gateConfig(3),
+    registries: new Map([["default", reg2]]),
+    store,
+    apis: new Map([["default", makeApi() as any]]),
+    runClaudeFn: quickDriver(capture) as any,
+  });
+
+  // The head (a-task, project A) stays queued with its reason.
+  const remaining = store.listQueuedAll("default");
+  assert.deepEqual(remaining.map((r) => r.displayText), ["a-task"]);
+  assert.equal(remaining[0]!.waitReason, "project_busy");
+  // The runnable row behind it started, without reordering anything.
+  assert.ok(capture.calls.includes("/projB"), `expected /projB to start, got ${capture.calls.join(",")}`);
+});
+
+test("drainAllQueued: a blocked row gets wait_reason and is not removed", () => {
+  const reg2 = new Registry(store, { botId: "default" });
+  store.upsertBinding(100, "/projA", null);
+  store.upsertBinding(200, "/projA", null);
+  reg2.start(100, "/projA", null, { text: "running" }, "running");
+  reg2.enqueue(200, { prompt: { text: "other-chat" }, displayText: "other-chat", projectPath: "/projA" });
+
+  drainAllQueued({
+    config: gateConfig(3),
+    registries: new Map([["default", reg2]]),
+    store,
+    apis: new Map([["default", makeApi() as any]]),
+    runClaudeFn: quickDriver({ calls: [] }) as any,
+  });
+
+  const rows = store.listQueuedAll("default");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.waitReason, "project_busy");
+});
+
+test("drainAllQueued: never starts two runs for the same chat", () => {
+  const reg2 = new Registry(store, { botId: "default" });
+  store.upsertBinding(100, "/projA", null);
+  reg2.start(100, "/projA", null, { text: "running" }, "running");
+  reg2.enqueue(100, { prompt: { text: "q1" }, displayText: "q1", projectPath: "/projA" });
+  reg2.enqueue(100, { prompt: { text: "q2" }, displayText: "q2", projectPath: "/projA" });
+
+  drainAllQueued({
+    config: gateConfig(3),
+    registries: new Map([["default", reg2]]),
+    store,
+    apis: new Map([["default", makeApi() as any]]),
+    runClaudeFn: quickDriver({ calls: [] }) as any,
+  });
+
+  // Both stay queued (the chat is busy); exactly one run for chat 100.
+  assert.equal(store.listQueuedAll("default").length, 2);
+  assert.equal(reg2.activeRuns().filter((r) => r.chatId === 100).length, 1);
+});
+
+test("drainAllQueued: the 4th task over a global cap of 3 stays queued", () => {
+  const reg2 = new Registry(store, { botId: "default" });
+  for (const chat of [1, 2, 3, 4]) store.upsertBinding(chat, `/proj${chat}`, null);
+  for (const chat of [1, 2, 3]) reg2.start(chat, `/proj${chat}`, null, { text: "run" }, "run");
+  reg2.enqueue(4, { prompt: { text: "fourth" }, displayText: "fourth", projectPath: "/proj4" });
+
+  drainAllQueued({
+    config: gateConfig(3),
+    registries: new Map([["default", reg2]]),
+    store,
+    apis: new Map([["default", makeApi() as any]]),
+    runClaudeFn: quickDriver({ calls: [] }) as any,
+  });
+
+  const rows = store.listQueuedAll("default");
+  assert.equal(rows.length, 1, "the 4th stays queued");
+  assert.equal(rows[0]!.waitReason, "at_capacity");
+  assert.equal(reg2.activeRuns().length, 3, "still exactly 3 running");
+});
+
+test("drainAllQueued: a bot with no api configured is left untouched", () => {
+  const reg2 = new Registry(store, { botId: "default" });
+  store.upsertBinding(1, "/proj", null);
+  reg2.enqueue(1, { prompt: { text: "x" }, displayText: "x", projectPath: "/proj" });
+
+  drainAllQueued({
+    config: gateConfig(3),
+    registries: new Map([["default", reg2]]),
+    store,
+    apis: new Map(),
+    runClaudeFn: quickDriver({ calls: [] }) as any,
+  });
+  assert.equal(store.listQueuedAll("default").length, 1);
 });

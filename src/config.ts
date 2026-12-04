@@ -62,7 +62,21 @@ export interface TelegramBotConfig {
   engine?: string;
   /** Default model for a fresh binding (undefined = the engine's own default). */
   model?: string;
+  /** Per-bot parallel-task cap; undefined = inherit concurrency.maxParallelTasks. */
+  maxParallelTasks?: number;
 }
+
+/** Global concurrency gate (M2). Excess tasks wait in the queue rather than
+ *  being rejected; one task per project when projectLock is "serialize". */
+export interface ConcurrencyConfig {
+  /** Max tasks running at once process-wide. Positive integer, default 3. */
+  maxParallelTasks: number;
+  /** "serialize" = one task per project_path (default); "worktree" is not
+   *  implemented yet and is treated as "serialize" with a warning at load. */
+  projectLock: "serialize" | "worktree";
+}
+
+export const DEFAULT_MAX_PARALLEL_TASKS = 3;
 
 export type EngineBackend = "claude" | "opencode" | "agy" | "dsh";
 
@@ -164,6 +178,7 @@ export interface Config {
     pollTimeout: number;
     flushMs: number;
   };
+  concurrency: ConcurrencyConfig;
   hermes: HermesConfig;
   logLevel: string;
 }
@@ -214,10 +229,18 @@ export interface YamlConfig {
       defaultProject?: string;
       engine?: string;
       model?: string;
+      /** Per-bot parallel-task cap; absent = inherit concurrency.maxParallelTasks. */
+      maxParallelTasks?: number;
     }>;
     maxEditChars?: number;
     pollTimeout?: number;
     flushMs?: number;
+  };
+  concurrency?: {
+    /** Global parallel-task cap. Must be a positive integer; invalid → 3. */
+    maxParallelTasks?: number;
+    /** "serialize" (default) or "worktree" (not implemented; treated as serialize). */
+    projectLock?: "serialize" | "worktree";
   };
   hermes?: { enabled?: boolean; apiUrl?: string; apiKey?: string };
   approval?: { mode?: ApprovalMode; skipTools?: string[]; timeoutMs?: number; timeoutAction?: "allow" | "deny" };
@@ -329,6 +352,22 @@ export function tokenFingerprint(token: string): string {
   return createHash("sha256").update(token).digest("hex").slice(0, 6);
 }
 
+/** Coerce a configured parallel cap to a positive integer.
+ *  - valid positive integer → itself
+ *  - undefined / empty            → undefined (caller decides the default)
+ *  - anything else (0, -1, 2.5, "abc") → undefined + warn; never throws, so a
+ *    bad value cannot stop the bot from starting.
+ *  `where` names the source in the warning (env var or yaml path). */
+export function normalizeMaxParallelTasks(value: unknown, where: string): number | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isInteger(n) || n <= 0) {
+    logger.warn({ where, value, fallback: "inherited/default" }, "maxParallelTasks must be a positive integer; ignoring the configured value");
+    return undefined;
+  }
+  return n;
+}
+
 /** Normalize `telegram.bots[]` into the runtime list. Rules:
  *  - non-empty list → one entry per item; a missing `id` becomes `bot<N>`
  *    (N = 1-based index, stable across reloads as long as order is unchanged);
@@ -369,6 +408,7 @@ export function normalizeTelegramBots(
       defaultProject,
       engine: entry?.engine,
       model: entry?.model,
+      maxParallelTasks: normalizeMaxParallelTasks(entry?.maxParallelTasks, `telegram.bots[${idx}] (id=${id})`),
     };
   });
 
@@ -538,6 +578,27 @@ export function loadConfig(configPath = resolve(process.cwd(), "config.yaml")): 
 
   const telegramBots = normalizeTelegramBots(yaml, token, allowedUsers);
 
+  // ── Global concurrency gate (M2) ──
+  // Env wins over yaml. A non-positive / non-integer value falls back to the
+  // default (3) with a warning instead of aborting startup.
+  const envMaxParallel = process.env.COBOT_MAX_PARALLEL_TASKS;
+  const maxParallelTasks = envMaxParallel !== undefined
+    ? normalizeMaxParallelTasks(envMaxParallel, "COBOT_MAX_PARALLEL_TASKS") ?? DEFAULT_MAX_PARALLEL_TASKS
+    : normalizeMaxParallelTasks(yaml.concurrency?.maxParallelTasks, "concurrency.maxParallelTasks") ?? DEFAULT_MAX_PARALLEL_TASKS;
+  const projectLockRaw = envStr("COBOT_PROJECT_LOCK") ?? yaml.concurrency?.projectLock ?? "serialize";
+  let projectLock: ConcurrencyConfig["projectLock"];
+  if (projectLockRaw === "serialize" || projectLockRaw === "worktree") {
+    projectLock = projectLockRaw;
+  } else {
+    logger.warn({ requested: projectLockRaw, fallback: "serialize" }, "concurrency.projectLock must be 'serialize' or 'worktree'; falling back to serialize");
+    projectLock = "serialize";
+  }
+  if (projectLock === "worktree") {
+    logger.warn("concurrency.projectLock='worktree' is not implemented yet; running as 'serialize' for now");
+    projectLock = "serialize";
+  }
+  const concurrency: ConcurrencyConfig = { maxParallelTasks, projectLock };
+
   return {
     telegramToken: telegramBots[0]?.token || token,
     telegramBots,
@@ -572,6 +633,7 @@ export function loadConfig(configPath = resolve(process.cwd(), "config.yaml")): 
       pollTimeout: yaml.telegram?.pollTimeout ?? 30,
       flushMs: yaml.telegram?.flushMs ?? 900,
     },
+    concurrency,
     hermes,
     logLevel: process.env.LOG_LEVEL ?? "info",
   };

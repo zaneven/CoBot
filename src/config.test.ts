@@ -229,4 +229,109 @@ test("loadConfig: a bot entry without a token throws without echoing anything", 
   );
 });
 
+// ── concurrency gate (M2) ───────────────────────────────────────────────
+
+const CONC_ENV_KEYS = ["COBOT_MAX_PARALLEL_TASKS", "COBOT_PROJECT_LOCK"] as const;
+function withoutConcEnv<T>(fn: () => T): T {
+  const saved = CONC_ENV_KEYS.map((k) => [k, process.env[k]] as const);
+  for (const k of CONC_ENV_KEYS) delete process.env[k];
+  try {
+    return fn();
+  } finally {
+    for (const [k, v] of saved) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+test("loadConfig: concurrency defaults to 3 tasks / serialize", () => {
+  withoutConcEnv(() => {
+    withYaml("config.test.conc-default.yaml", "telegram:\n  botToken: 't'\n", (p) => {
+      const config = loadConfig(p);
+      assert.deepEqual(config.concurrency, { maxParallelTasks: 3, projectLock: "serialize" });
+    });
+  });
+});
+
+test("loadConfig: concurrency.maxParallelTasks and projectLock come from yaml", () => {
+  withoutConcEnv(() => {
+    withYaml(
+      "config.test.conc-yaml.yaml",
+      "telegram:\n  botToken: 't'\nconcurrency:\n  maxParallelTasks: 5\n  projectLock: serialize\n",
+      (p) => {
+        const config = loadConfig(p);
+        assert.equal(config.concurrency.maxParallelTasks, 5);
+        assert.equal(config.concurrency.projectLock, "serialize");
+      },
+    );
+  });
+});
+
+test("loadConfig: COBOT_MAX_PARALLEL_TASKS / COBOT_PROJECT_LOCK override yaml", () => {
+  withoutConcEnv(() => {
+    withYaml(
+      "config.test.conc-env.yaml",
+      "telegram:\n  botToken: 't'\nconcurrency:\n  maxParallelTasks: 5\n",
+      (p) => {
+        process.env.COBOT_MAX_PARALLEL_TASKS = "7";
+        process.env.COBOT_PROJECT_LOCK = "serialize";
+        const config = loadConfig(p);
+        assert.equal(config.concurrency.maxParallelTasks, 7);
+      },
+    );
+  });
+});
+
+test("loadConfig: an invalid maxParallelTasks falls back to 3 without throwing", () => {
+  withoutConcEnv(() => {
+    withYaml(
+      "config.test.conc-invalid.yaml",
+      "telegram:\n  botToken: 't'\nconcurrency:\n  maxParallelTasks: 0\n",
+      (p) => {
+        assert.equal(loadConfig(p).concurrency.maxParallelTasks, 3);
+        process.env.COBOT_MAX_PARALLEL_TASKS = "-2";
+        assert.equal(loadConfig(p).concurrency.maxParallelTasks, 3);
+        process.env.COBOT_MAX_PARALLEL_TASKS = "2.5";
+        assert.equal(loadConfig(p).concurrency.maxParallelTasks, 3);
+      },
+    );
+  });
+});
+
+test("loadConfig: worktree mode is accepted but coerced to serialize (not implemented)", () => {
+  withoutConcEnv(() => {
+    withYaml(
+      "config.test.conc-worktree.yaml",
+      "telegram:\n  botToken: 't'\nconcurrency:\n  projectLock: worktree\n",
+      (p) => {
+        const config = loadConfig(p);
+        assert.equal(config.concurrency.projectLock, "serialize");
+      },
+    );
+  });
+});
+
+test("loadConfig: telegram.bots[].maxParallelTasks is passed through", () => {
+  withoutConcEnv(() => {
+    withYaml(
+      "config.test.conc-botmax.yaml",
+      [
+        "telegram:",
+        "  bots:",
+        "    - id: alpha",
+        "      token: 'test:token:a'",
+        "      maxParallelTasks: 1",
+        "    - id: beta",
+        "      token: 'test:token:b'",
+      ].join("\n"),
+      (p) => {
+        const config = loadConfig(p);
+        assert.equal(config.telegramBots.find((b) => b.id === "alpha")!.maxParallelTasks, 1);
+        assert.equal(config.telegramBots.find((b) => b.id === "beta")!.maxParallelTasks, undefined);
+      },
+    );
+  });
+});
+
 

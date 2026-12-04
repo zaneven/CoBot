@@ -13,6 +13,7 @@ function makeConfig(port: number): Config {
     telegramToken: "dummy",
     telegramBots: [{ id: "default", token: "dummy", allowedUsers: new Set([123]) }],
     allowedUsers: new Set([123]),
+    concurrency: { maxParallelTasks: 3, projectLock: "serialize" },
     backend: "claude",
     claude: {
       permissionMode: "acceptEdits",

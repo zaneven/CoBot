@@ -1,10 +1,11 @@
-import type { Bot } from "grammy";
+import type { Bot, Api } from "grammy";
 import { dirname, join } from "node:path";
 import { loadConfig } from "./config.js";
 import { Store } from "./store/db.js";
 import { Registry } from "./registry/registry.js";
 import { createBot } from "./bot/bot.js";
 import { BOT_COMMANDS } from "./bot/commands.js";
+import { drainAllQueued, makeDrainAll } from "./bot/runs.js";
 import { approvalManager } from "./bot/approval.js";
 import { logger } from "./util/logger.js";
 import { createProxyAgent } from "./util/proxy.js";
@@ -46,13 +47,19 @@ async function main(): Promise<void> {
   const swept = store.sweepStaleRunning();
   if (swept.length) logger.warn({ swept: swept.length }, "marked stale 'running' tasks as aborted (leftover from a crashed run)");
   const mediaDir = join(dirname(config.dbPath), "media");
+  // Startup recovery: actually start draining the rows left over from the
+  // previous process. Previously this was only logged and the rows waited for a
+  // chat to message again; with the M2 gate the drain is process-wide, so it
+  // happens here once (after the Telegram handshake below) for every bot.
   const recovered = store.listAllQueued().length;
-  if (recovered) logger.warn({ recovered }, "recovered queued tasks from a previous run (will run as the chat drains)");
+  if (recovered) logger.warn({ recovered }, "recovered queued tasks from a previous run (draining now)");
   // One Registry + CronManager per bot, all over the same Store. The store
   // facade passed to createBot scopes every chat-scoped query by bot id.
   const botInstances: Bot[] = [];
   const cronManagers: CronManager[] = [];
   const registries: Registry[] = [];
+  const registriesById = new Map<string, Registry>();
+  const apisById = new Map<string, Api>();
   for (const botConfig of config.telegramBots) {
     const registry = new Registry(store, {
       mediaDir,
@@ -67,6 +74,17 @@ async function main(): Promise<void> {
     botInstances.push(bot);
     cronManagers.push(cron);
     registries.push(registry);
+    registriesById.set(botConfig.id, registry);
+    apisById.set(botConfig.id, bot.api);
+  }
+
+  // M2 concurrency gate: every registry must see all bots' active runs for the
+  // process-wide cap, and a finished run in any bot triggers the shared drain.
+  // The drain is synchronous, so these hooks add no async window.
+  for (const registry of registries) {
+    registry.setPeerRegistries(() => registries);
+    registry.setCrossDrain(makeDrainAll({ config, registries: registriesById, store, apis: apisById }));
+    registry.maxParallelTasks = config.concurrency.maxParallelTasks;
   }
 
   const adminServer = new AdminServer(
@@ -179,6 +197,19 @@ async function main(): Promise<void> {
       logger.info({ botId: config.telegramBots[idx]!.id, chatId: t.chatId, taskId: t.id }, "sent stale-task interrupt notification");
     } catch (err) {
       logger.warn({ chatId: t.chatId, taskId: t.id, err: String(err) }, "failed to send stale-task interrupt notification");
+    }
+  }
+
+  // Startup drain (M2 trigger #3): after every bot is constructed and the
+  // Telegram handshake has succeeded, start whatever the gate allows from the
+  // recovered queue. Runs before startPolling() so it cannot interleave with
+  // new updates; it is synchronous apart from the fire-and-forget runOne calls.
+  if (recovered) {
+    try {
+      drainAllQueued({ config, registries: registriesById, store, apis: apisById });
+      logger.info({ recovered }, "startup queue drain dispatched");
+    } catch (err) {
+      logger.warn({ err: String(err) }, "startup queue drain failed");
     }
   }
 

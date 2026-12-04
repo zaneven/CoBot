@@ -1,7 +1,8 @@
 import type { Api } from "grammy";
 import { type Config, type EngineBackend, DEFAULT_APPROVAL_SKIP_TOOLS } from "../config.js";
-import type { Store, AuditLog } from "../store/db.js";
+import type { Store, AuditLog, QueuedTask } from "../store/db.js";
 import type { Registry } from "../registry/registry.js";
+import { decideStart, describeWaitReason } from "../registry/concurrency.js";
 import type { PromptInput, PermissionRequest, PermissionDecision, UserDialogRequest, UserDialogResult } from "../claude/types.js";
 import { runAgent } from "../driver/index.js";
 import { SilenceIndicator } from "./indicator.js";
@@ -725,57 +726,193 @@ export async function runOne(opts: RunOneOpts): Promise<RunOutcome> {
 
   registry.finish(chatId, outcome.status === "aborted" ? "aborted" : outcome.status === "error" ? "error" : "done");
   // Drain the next queued prompt (fire-and-forget; runOne starts synchronously).
+  // Two drains, both cheap: the chat-scoped one keeps the historical same-chat
+  // hand-off behaviour, and the process-wide one lets another chat/bot pick up
+  // a slot that just freed (M2 concurrency gate).
   drainQueued({ api, chatId, config, registry, store });
+  registry.requestCrossDrain();
   return outcome;
 }
 
-/** Pull the next queued prompt for a chat and start it (resolves the binding or
- *  the cron job the item was queued from). */
-function drainQueued(opts: { api: Api; chatId: number; config: Config; registry: Registry; store: Store }): void {
-  const { api, chatId, config, registry, store } = opts;
-  const next = registry.dequeue(chatId);
-  if (!next) return;
+// ── Concurrency gate (M2) ────────────────────────────────────────────────────
+//
+// IMPORTANT INVARIANT: a gate decision and the corresponding `runOne` dispatch
+// must happen synchronously, with no `await` in between. `runOne` reaches its
+// synchronous `registry.start()` (which records the run in the active map)
+// before its first await, so once we decide "ok" the slot is taken before any
+// other update handler could run. Adding an `await` between decideStart() and
+// the runOne() call would reopen a race where two tasks both see a free slot.
+// Do not do it.
 
-  // Cron-queued item: resume the originating job's session and bump its last_run.
-  if (next.origin === "cron" && next.cronJobId) {
-    const job = store.getCron(next.cronJobId);
-    if (!job) return; // job was deleted while queued; drop silently
+function resolveGateLimits(config: Config, botId: string): { globalMax: number; botMax: number | undefined } {
+  const globalMax = config.concurrency?.maxParallelTasks ?? 3;
+  const botMax = config.telegramBots?.find((b) => b.id === botId)?.maxParallelTasks;
+  return { globalMax, botMax };
+}
+
+/**
+ * Start one queued row (already removed from the queue). Resolves the binding
+ * or originating cron job exactly like the chat-scoped drain, so a recovered
+ * row resumes the same session it would have on a normal drain. Returns false
+ * when the row cannot be started (no binding, deleted cron job credentials).
+ *
+ * `prompt` is the loaded prompt (media buffers already read back) so the caller
+ * controls when the temp media files are cleaned up.
+ */
+function startQueued(
+  task: QueuedTask,
+  prompt: PromptInput,
+  opts: { api: Api; config: Config; registry: Registry; store: Store; runClaudeFn?: typeof runAgent },
+): boolean {
+  const { api, config, registry, store, runClaudeFn } = opts;
+  const { chatId } = task;
+  // Same-chat serialization is a hard invariant: never start a second run for a
+  // chat that already has one. Checked here as a last line of defence.
+  if (registry.isActive(chatId)) return false;
+
+  // Cron-queued item: resume the originating job's session and bump last_run.
+  if (task.origin === "cron" && task.cronJobId) {
+    const job = store.getCron(task.cronJobId);
+    if (!job) return false; // job was deleted while queued; drop silently
     store.setCronLastRun(job.id, Date.now());
     void runOne({
       api,
       chatId,
       projectPath: job.projectPath,
       sessionId: job.claudeSessionId,
-      prompt: next.prompt,
-      displayText: next.displayText,
+      prompt,
+      displayText: task.displayText,
       config,
       registry,
       store,
       origin: "cron",
       onSessionId: (id) => store.setCronSessionId(job.id, id),
+      runClaudeFn,
     });
-    return;
+    return true;
   }
 
   const binding = store.getBinding(chatId, registry.botId);
   if (!binding) {
     void api.sendMessage(chatId, "❌ No project bound - cleared the queue.");
     registry.dropQueue(chatId);
-    return;
+    return false;
   }
   void runOne({
     api,
     chatId,
-    projectPath: next.projectPath ?? binding.projectPath,
+    projectPath: task.projectPath ?? binding.projectPath,
     sessionId: binding.sessionId,
-    prompt: next.prompt,
-    displayText: next.displayText,
+    prompt,
+    displayText: task.displayText,
     config,
     registry,
     store,
     origin: "interactive",
     onSessionId: (id) => store.setSessionId(chatId, id, registry.botId),
+    runClaudeFn,
   });
+  return true;
+}
+
+/** Pull the next queued prompt for a chat and start it (resolves the binding or
+ *  the cron job the item was queued from). */
+function drainQueued(opts: { api: Api; chatId: number; config: Config; registry: Registry; store: Store; runClaudeFn?: typeof runAgent }): void {
+  const { api, chatId, config, registry, store, runClaudeFn } = opts;
+  const next = registry.dequeue(chatId);
+  if (!next) return;
+  // registry.dequeue already read the media back and cleaned the temp files.
+  // The chat-scoped drain deliberately bypasses the gate: it runs only when
+  // this chat's own run has finished and nothing replaced it, so the chat is
+  // idle and the historical behaviour (immediately start the next prompt) is
+  // preserved byte-for-byte.
+  const row: QueuedTask = {
+    id: next.taskId,
+    botId: registry.botId,
+    chatId,
+    projectPath: next.projectPath,
+    prompt: next.prompt.text,
+    displayText: next.displayText,
+    media: null,
+    origin: next.origin,
+    cronJobId: next.cronJobId,
+    createdAt: 0,
+  };
+  startQueued(row, next.prompt, { api, config, registry, store, runClaudeFn });
+}
+
+/**
+ * Process-wide drain (M2). For each bot in `registries`, walk that bot's
+ * persisted queue in strict FIFO order and start every row the concurrency gate
+ * allows. A blocked head does not stop the scan: the row records `wait_reason`
+ * and the scan continues to later rows, so a long project-busy task cannot
+ * starve every other project behind it. Relative order is never changed — rows
+ * are only removed when they actually start.
+ *
+ * Fully synchronous by design (see the invariant note above).
+ */
+export function drainAllQueued(opts: {
+  config: Config;
+  /** botId → Registry for every bot in this process. */
+  registries: Map<string, Registry>;
+  store: Store;
+  /** botId → grammY Api. A bot with no api is skipped. */
+  apis: Map<string, Api>;
+  /** Test seam: forwarded to runOne. */
+  runClaudeFn?: typeof runAgent;
+}): void {
+  const { config, registries, store, apis, runClaudeFn } = opts;
+  for (const [botId, registry] of registries) {
+    const api = apis.get(botId);
+    if (!api) continue;
+    const { globalMax, botMax } = resolveGateLimits(config, botId);
+    // Re-read the process-wide active set at the start of each bot's pass; the
+    // pass itself refreshes it after every successful start (registry.start is
+    // synchronous inside runOne) so later rows count the new run.
+    let active = registry.activeRefs();
+    for (const row of registry.listQueued()) {
+      // Re-read: a concurrent /drop may have removed the row since the scan.
+      const current = store.getQueuedTask(row.id);
+      if (!current) continue;
+
+      const chatBusy = registry.isActive(current.chatId);
+      const projectPath = current.projectPath ?? store.getBinding(current.chatId, botId)?.projectPath ?? "";
+      // A busy chat is always a hard "cannot start" (same-chat serialization is
+      // stronger than the gate). Its run holds this chat's project anyway, so
+      // project_busy is the precise reason.
+      const decision = chatBusy
+        ? ({ ok: false, reason: "project_busy" } as const)
+        : decideStart({ projectPath, botId, active, globalMax, botMax });
+      if (!decision.ok) {
+        registry.setWaitReason(current.id, decision.reason);
+        continue;
+      }
+
+      // Start synchronously (no await). Remove the row first so a re-entrant
+      // drain triggered from inside runOne cannot see it twice.
+      registry.removeQueued(current.id);
+      const prompt = registry.loadQueuedPrompt(current);
+      const started = startQueued(current, prompt, { api, config, registry, store, runClaudeFn });
+      if (!started) continue;
+      if (current.media) registry.cleanQueuedMedia(current.id);
+      // runOne has already registered the new run by now (registry.start is
+      // synchronous before its first await); refresh the decision input.
+      active = registry.activeRefs();
+    }
+  }
+}
+
+/** Build a drain closure bound to this process's bots; install it on every
+ *  registry as the post-finish hook. `drainAllQueued` is synchronous, so the
+ *  closure introduces no async window. */
+export function makeDrainAll(opts: {
+  config: Config;
+  registries: Map<string, Registry>;
+  store: Store;
+  apis: Map<string, Api>;
+  runClaudeFn?: typeof runAgent;
+}): () => void {
+  return () => drainAllQueued(opts);
 }
 
 /**
@@ -928,20 +1065,43 @@ export function submitInteractive(opts: {
   store: Store;
 }): void {
   const { api, chatId, prompt, displayText, config, registry, store } = opts;
+  const binding = store.getBinding(chatId, registry.botId);
+  const projectPath = binding?.projectPath ?? null;
+
+  // Same chat already running: historical path, unchanged message/behaviour.
   if (registry.isActive(chatId)) {
-    const binding = store.getBinding(chatId, registry.botId);
     const pos = registry.enqueue(chatId, {
       prompt,
       displayText,
-      projectPath: binding?.projectPath ?? null,
+      projectPath,
       origin: "interactive",
+      // The chat's own run occupies its project, so this is the precise reason
+      // /queue and /tasks should show while it waits.
+      waitReason: "project_busy",
     });
     void api.sendMessage(chatId, `📋 Queued #${pos} (a task is running). /queue to view · /drop to cancel.`);
+    registry.requestCrossDrain();
     return;
   }
-  const binding = store.getBinding(chatId, registry.botId);
   if (!binding) {
     void api.sendMessage(chatId, "No project selected. Use /projects to pick one.");
+    return;
+  }
+  // Gate (M2): even with this chat idle, the project may be busy in another
+  // chat/bot or the process may be at its parallel cap — then queue instead.
+  const { globalMax, botMax } = resolveGateLimits(config, registry.botId);
+  const gate = decideStart({ projectPath: binding.projectPath, botId: registry.botId, active: registry.activeRefs(), globalMax, botMax });
+  if (!gate.ok) {
+    const pos = registry.enqueue(chatId, {
+      prompt,
+      displayText,
+      projectPath,
+      origin: "interactive",
+      waitReason: gate.reason,
+    });
+    const reasonText = describeWaitReason(gate.reason, { projectPath: binding.projectPath, limit: botMax ?? globalMax });
+    void api.sendMessage(chatId, `📋 Queued #${pos}（等待原因：${reasonText}）。/queue 查看 · /drop 取消。`);
+    registry.requestCrossDrain();
     return;
   }
   void runOne({

@@ -77,6 +77,9 @@ export interface QueuedTask {
   origin: "interactive" | "cron";
   cronJobId: string | null;
   createdAt: number;
+  /** Why this item is still waiting (set by the drainer when it can't start).
+   *  "project_busy" | "at_capacity"; null/undefined = no recorded reason. */
+  waitReason?: string | null;
 }
 
 /**
@@ -164,7 +167,8 @@ CREATE TABLE IF NOT EXISTS queued_tasks (
   media        TEXT,
   origin       TEXT NOT NULL DEFAULT 'interactive',
   cron_job_id  TEXT,
-  created_at   INTEGER NOT NULL
+  created_at   INTEGER NOT NULL,
+  wait_reason  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_queued_project ON queued_tasks(project_path);
 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -293,6 +297,12 @@ function migrate(db: DB): void {
   }
   if (!taskCols.some((c) => c.name === "model")) {
     db.exec("ALTER TABLE running_tasks ADD COLUMN model TEXT");
+  }
+  // queued_tasks.wait_reason: M2 drainer stores why an item is still waiting
+  // (project_busy / at_capacity). Guarded with PRAGMA table_info like the rest.
+  const queueCols = db.prepare("PRAGMA table_info(queued_tasks)").all() as { name: string }[];
+  if (!queueCols.some((c) => c.name === "wait_reason")) {
+    db.exec("ALTER TABLE queued_tasks ADD COLUMN wait_reason TEXT");
   }
   const tableNames = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[];
   if (!tableNames.some((t) => t.name === "trace_events")) {
@@ -576,16 +586,17 @@ export class Store {
       origin: (r.origin as QueuedTask["origin"]) ?? "interactive",
       cronJobId: (r.cron_job_id as string | null) ?? null,
       createdAt: r.created_at as number,
+      waitReason: (r.wait_reason as string | null) ?? null,
     };
   }
 
   enqueueTask(t: QueuedTask, botId: string = "default"): void {
     this.db
       .prepare(
-        `INSERT INTO queued_tasks (id, bot_id, chat_id, project_path, prompt, display_text, media, origin, cron_job_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO queued_tasks (id, bot_id, chat_id, project_path, prompt, display_text, media, origin, cron_job_id, created_at, wait_reason)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(t.id, botId, t.chatId, t.projectPath, t.prompt, t.displayText, t.media, t.origin, t.cronJobId, t.createdAt);
+      .run(t.id, botId, t.chatId, t.projectPath, t.prompt, t.displayText, t.media, t.origin, t.cronJobId, t.createdAt, t.waitReason ?? null);
   }
 
   /** FIFO pop the oldest queued task for a chat, or undefined if none. */
@@ -617,6 +628,30 @@ export class Store {
     return res.changes;
   }
 
+  /** Read one queued row by id (regardless of bot), or undefined. */
+  getQueuedTask(id: string): QueuedTask | undefined {
+    const row = this.db.prepare("SELECT * FROM queued_tasks WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapQueued(row) : undefined;
+  }
+
+  /** Delete one queued row by id; returns whether a row was removed. Used by the
+   *  cross-chat drainer (which may skip blocked rows and start later ones). */
+  deleteQueuedTask(id: string): boolean {
+    const res = this.db.prepare("DELETE FROM queued_tasks WHERE id = ?").run(id);
+    return res.changes > 0;
+  }
+
+  /** Record why a queued item is still waiting. Best-effort: a missing row is a
+   *  no-op (the item may have been dropped between scan and update). */
+  updateQueueWaitReason(id: string, reason: string): void {
+    this.db.prepare("UPDATE queued_tasks SET wait_reason = ? WHERE id = ?").run(reason, id);
+  }
+
+  /** Clear a stored wait reason (called when an item is about to start). */
+  clearQueueWaitReason(id: string): void {
+    this.db.prepare("UPDATE queued_tasks SET wait_reason = NULL WHERE id = ?").run(id);
+  }
+
   /** All queued tasks across every chat (for startup recovery reporting).
    *  Pass a botId to narrow to one bot's queue. */
   listAllQueued(botId?: string): QueuedTask[] {
@@ -624,6 +659,36 @@ export class Store {
       ? this.db.prepare("SELECT * FROM queued_tasks WHERE bot_id = ? ORDER BY chat_id, created_at, rowid").all(botId)
       : this.db.prepare("SELECT * FROM queued_tasks ORDER BY bot_id, chat_id, created_at, rowid").all()) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapQueued(r));
+  }
+
+  /**
+   * One bot's whole queue, strict FIFO across all of its chats
+   * (ORDER BY created_at, rowid). This is the drainer's scan order: it starts
+   * from the oldest item and walks forward, so a runnable item behind a blocked
+   * one can start without ever reordering what is scanned.
+   */
+  listQueuedAll(botId: string): QueuedTask[] {
+    const rows = this.db
+      .prepare("SELECT * FROM queued_tasks WHERE bot_id = ? ORDER BY created_at, rowid")
+      .all(botId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapQueued(r));
+  }
+
+  /** Startup drain input: every bot's queue, each ordered strict FIFO
+   *  (created_at, rowid) across that bot's chats. */
+  listQueuedByBot(): Map<string, QueuedTask[]> {
+    const out = new Map<string, QueuedTask[]>();
+    const rows = this.db
+      .prepare("SELECT * FROM queued_tasks ORDER BY created_at, rowid")
+      .all() as Array<Record<string, unknown>>;
+    for (const r of rows) {
+      const t = this.mapQueued(r);
+      const key = t.botId ?? "default";
+      const list = out.get(key) ?? [];
+      list.push(t);
+      out.set(key, list);
+    }
+    return out;
   }
 
   // ---- next-action buttons ----

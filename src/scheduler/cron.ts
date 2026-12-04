@@ -5,11 +5,19 @@ import type { Config } from "../config.js";
 import type { Store, CronJob } from "../store/db.js";
 import type { Registry } from "../registry/registry.js";
 import { runOne } from "../bot/runs.js";
+import { decideStart, describeWaitReason } from "../registry/concurrency.js";
 import { logger } from "../util/logger.js";
 
 function truncate(s: string, n: number): string {
   const one = s.replace(/\s+/g, " ").trim();
   return one.length > n ? one.slice(0, n - 1) + "…" : one;
+}
+
+/** Gate limits for a bot: yaml-config values with the documented defaults. */
+function resolveGateLimitsFor(config: Config, botId: string): { globalMax: number; botMax: number | undefined } {
+  const globalMax = config.concurrency?.maxParallelTasks ?? 3;
+  const botMax = config.telegramBots?.find((b) => b.id === botId)?.maxParallelTasks;
+  return { globalMax, botMax };
 }
 
 /**
@@ -115,7 +123,8 @@ export class CronManager {
     await this.api.sendMessage(chatId, `⏰ Cron (${job.schedule}): ${truncate(job.prompt, 120)}`);
 
     // If a task is already running, enqueue (persisted); the drainer resumes the
-    // cron session and bumps last_run. Otherwise run directly.
+    // cron session and bumps last_run. Otherwise check the process-wide gate
+    // (M2): a busy project or a full process queues it rather than starting.
     if (this.registry.isActive(chatId)) {
       const pos = this.registry.enqueue(chatId, {
         prompt: { text: job.prompt },
@@ -125,6 +134,27 @@ export class CronManager {
         cronJobId: jobId,
       });
       await this.api.sendMessage(chatId, `📋 Queued #${pos} (a task is running).`);
+      return;
+    }
+    const { globalMax, botMax } = resolveGateLimitsFor(this.config, this.registry.botId);
+    const gate = decideStart({
+      projectPath: job.projectPath,
+      botId: this.registry.botId,
+      active: this.registry.activeRefs(),
+      globalMax,
+      botMax,
+    });
+    if (!gate.ok) {
+      const pos = this.registry.enqueue(chatId, {
+        prompt: { text: job.prompt },
+        displayText: `[cron] ${truncate(job.prompt, 40)}`,
+        projectPath: job.projectPath,
+        origin: "cron",
+        cronJobId: jobId,
+        waitReason: gate.reason,
+      });
+      const reasonText = describeWaitReason(gate.reason, { projectPath: job.projectPath, limit: botMax ?? globalMax });
+      await this.api.sendMessage(chatId, `📋 Queued #${pos}（等待原因：${reasonText}）。`);
       return;
     }
 

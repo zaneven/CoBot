@@ -1,6 +1,12 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { Store } from "./db.js";
+import { existsSync, rmSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const tmpDbPath = join(tmpdir(), `cobot-migrate-test-${randomUUID()}.db`);
 
 /** In-memory SQLite database shared across tests; tables are truncated before each. */
 const store = new Store(":memory:");
@@ -325,6 +331,68 @@ test("queued tasks: snapshot ordering, dropQueue, and listAllQueued", () => {
   assert.equal(store.listAllQueued().length, 0);
 });
 
+// ── queued wait_reason (M2 concurrency gate) ──〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰
+
+test("wait_reason migration is idempotent (re-opening an existing DB re-runs migrate safely)", () => {
+  assert.ok(!existsSync(tmpDbPath));
+  const first = new Store(tmpDbPath);
+  first.enqueueTask({ id: "m1", chatId: 1, projectPath: "/p", prompt: "a", displayText: "a", media: null, origin: "interactive", cronJobId: null, createdAt: 1 });
+  assert.equal(first.getQueuedTask("m1")?.waitReason, null);
+  first.close();
+
+  // Second open runs SCHEMA + migrate() against a table that already has the
+  // column; the PRAGMA guard must skip the ALTER instead of throwing.
+  const second = new Store(tmpDbPath);
+  assert.doesNotThrow(() => second.listQueuedAll("default"));
+  assert.equal(second.getQueuedTask("m1")?.waitReason, null);
+  second.updateQueueWaitReason("m1", "at_capacity");
+  assert.equal(second.getQueuedTask("m1")?.waitReason, "at_capacity");
+  second.close();
+  rmSync(tmpDbPath, { force: true });
+  rmSync(tmpDbPath + "-wal", { force: true });
+  rmSync(tmpDbPath + "-shm", { force: true });
+});
+
+test("enqueueTask persists wait_reason and updateQueueWaitReason reads it back", () => {
+  store.enqueueTask({ id: "w1", chatId: 1, projectPath: "/p", prompt: "a", displayText: "a", media: null, origin: "interactive", cronJobId: null, createdAt: 1, waitReason: "project_busy" });
+  const row = store.queuedTasks(1)[0]!;
+  assert.equal(row.waitReason, "project_busy");
+  assert.equal(store.getQueuedTask("w1")?.waitReason, "project_busy");
+
+  store.updateQueueWaitReason("w1", "at_capacity");
+  assert.equal(store.getQueuedTask("w1")?.waitReason, "at_capacity");
+
+  // A row enqueued with no reason has a null wait_reason (no phantom "").
+  store.enqueueTask({ id: "w2", chatId: 1, projectPath: "/p", prompt: "b", displayText: "b", media: null, origin: "interactive", cronJobId: null, createdAt: 2 });
+  assert.equal(store.getQueuedTask("w2")?.waitReason, null);
+
+  // Updating an unknown id is a silent no-op (the row may have been dropped).
+  assert.doesNotThrow(() => store.updateQueueWaitReason("nope", "at_capacity"));
+});
+
+test("listQueuedAll returns one bot's queue in strict FIFO order", () => {
+  store.enqueueTask({ id: "a", chatId: 1, projectPath: "/p1", prompt: "a", displayText: "a", media: null, origin: "interactive", cronJobId: null, createdAt: 300 });
+  store.enqueueTask({ id: "b", chatId: 2, projectPath: "/p2", prompt: "b", displayText: "b", media: null, origin: "interactive", cronJobId: null, createdAt: 100 });
+  store.enqueueTask({ id: "c", chatId: 1, projectPath: "/p3", prompt: "c", displayText: "c", media: null, origin: "interactive", cronJobId: null, createdAt: 200 });
+  store.enqueueTask({ id: "o", chatId: 1, projectPath: "/p4", prompt: "o", displayText: "o", media: null, origin: "interactive", cronJobId: null, createdAt: 50 }, "other");
+
+  // Across chats but per bot, oldest first — not grouped by chat.
+  assert.deepEqual(store.listQueuedAll("default").map((t) => t.id), ["b", "c", "a"]);
+  assert.deepEqual(store.listQueuedAll("other").map((t) => t.id), ["o"]);
+  // The startup input groups by bot while preserving FIFO inside each group.
+  const byBot = store.listQueuedByBot();
+  assert.deepEqual(byBot.get("default")!.map((t) => t.id), ["b", "c", "a"]);
+  assert.deepEqual(byBot.get("other")!.map((t) => t.id), ["o"]);
+});
+
+test("deleteQueuedTask removes exactly one row and reports changes", () => {
+  store.enqueueTask({ id: "d1", chatId: 1, projectPath: null, prompt: "a", displayText: "a", media: null, origin: "interactive", cronJobId: null, createdAt: 1 });
+  store.enqueueTask({ id: "d2", chatId: 1, projectPath: null, prompt: "b", displayText: "b", media: null, origin: "interactive", cronJobId: null, createdAt: 2 });
+  assert.equal(store.deleteQueuedTask("d1"), true);
+  assert.equal(store.deleteQueuedTask("d1"), false);
+  assert.deepEqual(store.queuedTasks(1).map((t) => t.id), ["d2"]);
+});
+
 // ── next-action buttons (persistent, reusable) ──〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰
 
 test("saveNextAction + getNextAction round-trips label/prompt", () => {
@@ -550,11 +618,7 @@ test("getAuditStats breaks usage down by engine and model", () => {
 
 // ── multi-bot identity (bot_id) ─────────────────────────────────────────
 
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import Database from "better-sqlite3";
-
 /** Build a legacy-shaped DB (single-column bindings PK, no bot_id columns),
  *  then hand it to a Store so migrate() has to upgrade it. */
 function withLegacyDb(fn: (dbPath: string) => void): void {

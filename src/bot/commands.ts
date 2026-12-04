@@ -5,6 +5,7 @@ import type { Config, EngineBackend } from "../config.js";
 import { isPathAllowed, listDevProjects, type DevProject } from "../config.js";
 import type { Store, ApprovalMode } from "../store/db.js";
 import type { Registry } from "../registry/registry.js";
+import { describeWaitReason, parseWaitReason } from "../registry/concurrency.js";
 import type { CronManager } from "../scheduler/cron.js";
 import { listAgentSessions, listAllAgentSessions, findAgentSession, listAgentModels } from "../driver/index.js";
 import { probeDshExecutable } from "../dsh/driver.js";
@@ -387,7 +388,14 @@ export async function handleQueue(ctx: Context, registry: Registry): Promise<voi
   }
   const lines: string[] = [];
   if (active) lines.push(`▶️ running: ${truncate(active.displayText, 60)}`);
-  items.forEach((it, i) => lines.push(`${i + 1}. ${truncate(it.displayText, 60)}`));
+  const limit = registry.maxParallelTasks;
+  items.forEach((it, i) => {
+    const reason = parseWaitReason(it.waitReason);
+    const suffix = reason
+      ? ` — 等待原因：${describeWaitReason(reason, { limit, projectPath: it.projectPath ?? undefined })}`
+      : "";
+    lines.push(`${i + 1}. ${truncate(it.displayText, 60)}${suffix}`);
+  });
   await ctx.reply(lines.join("\n"));
 }
 
@@ -415,6 +423,18 @@ export async function handleTasks(ctx: Context, store: Store, registry: Registry
     lines.push(`Active (${projectPath ? projectPath.split("/").pop() : "all"}):`);
     for (const r of active) {
       lines.push(`▶️ ${r.sessionId ? r.sessionId.slice(0, 8) : "fresh"} · ${r.engine ?? "claude"} · ${relTime(r.startedAt)}`);
+    }
+  }
+  // Waiting prompts (M2): show one line per queued item with its recorded wait
+  // reason, so a user can see why their task hasn't started.
+  const queued = registry.queuedItems(chatId);
+  if (queued.length) {
+    lines.push(`Waiting (${queued.length}):`);
+    const limit = registry.maxParallelTasks;
+    for (const it of queued) {
+      const reason = parseWaitReason(it.waitReason);
+      const suffix = reason ? ` — 等待原因：${describeWaitReason(reason, { limit, projectPath: it.projectPath ?? undefined })}` : "";
+      lines.push(`⏳ ${truncate(it.displayText, 50)}${suffix}`);
     }
   }
   if (recent.length) {
