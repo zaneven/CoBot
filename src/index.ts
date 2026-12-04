@@ -9,7 +9,7 @@ import { drainAllQueued, makeDrainAll } from "./bot/runs.js";
 import { approvalManager } from "./bot/approval.js";
 import { logger } from "./util/logger.js";
 import { createProxyAgent } from "./util/proxy.js";
-import { AdminServer } from "./admin/server.js";
+import { AdminServer, type AdminBotInfo } from "./admin/server.js";
 import type { CronManager } from "./scheduler/cron.js";
 import { getSharedDshClient } from "./dsh/client.js";
 
@@ -87,6 +87,18 @@ async function main(): Promise<void> {
     registry.maxParallelTasks = config.concurrency.maxParallelTasks;
   }
 
+  // Non-secret admin metadata per bot (id/username/allowedUsers/limits).
+  // Deliberately excludes the token. `username` is filled in after getMe()
+  // below (the admin server holds this array by reference).
+  const adminBots: AdminBotInfo[] = config.telegramBots.map((b) => ({
+    id: b.id,
+    username: "",
+    allowedUsers: [...b.allowedUsers],
+    maxParallelTasks: b.maxParallelTasks ?? config.concurrency.maxParallelTasks,
+    engine: b.engine ?? config.backend,
+    defaultProject: b.defaultProject,
+  }));
+
   const adminServer = new AdminServer(
     config,
     store,
@@ -95,6 +107,7 @@ async function main(): Promise<void> {
     undefined,
     registries,
     cronManagers,
+    adminBots,
   );
   adminServer.start();
 
@@ -134,6 +147,9 @@ async function main(): Promise<void> {
     }
     const me = await bot.api.getMe();
     meList.push({ botId, username: me.username });
+    // Fill the admin metadata entry assembled before construction.
+    const adminEntry = adminBots.find((b) => b.id === botId);
+    if (adminEntry) adminEntry.username = me.username ?? "";
   }
   logger.info(
     { bots: config.telegramBots.map((b) => b.id), usernames: meList.map((m) => m.username), hermes: config.hermes.enabled, permissionMode: config.claude.permissionMode, allowDangerousSkip: config.claude.allowDangerousSkip, taskTimeoutMs: config.claude.taskTimeoutMs },

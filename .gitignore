@@ -94,3 +94,7 @@ tmp/
 .eslintcache
 .prettiercache
 
+
+# 配置备份里含 token，永不入库
+config.yaml.*bak*
+config.example.yaml.bak*

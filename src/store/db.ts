@@ -100,6 +100,8 @@ export interface NextAction {
 /** Immutable record of one Claude Code / OpenCode task, for audit and cost accounting. */
 export interface AuditLog {
   id: string;
+  /** Owning bot identity (multi-bot mode); "default" for legacy rows. */
+  botId?: string;
   chatId: number;
   sessionId: string | null;
   prompt: string;
@@ -820,6 +822,7 @@ export class Store {
   private mapAudit(r: Record<string, unknown>): AuditLog {
     return {
       id: r.id as string,
+      botId: (r.bot_id as string | null) ?? "default",
       chatId: r.chat_id as number,
       sessionId: (r.session_id as string | null) ?? null,
       prompt: r.prompt as string,
@@ -897,11 +900,15 @@ export class Store {
     }));
   }
 
-  listAllAuditLogs(limit = 50, offset = 0): { logs: AuditLog[]; total: number } {
-    const countRow = this.db.prepare("SELECT COUNT(*) AS c FROM audit_logs").get() as { c: number };
+  listAllAuditLogs(limit = 50, offset = 0, botId?: string): { logs: AuditLog[]; total: number } {
+    // Optional bot filter: undefined = every bot (the pre-multi-bot behaviour).
+    const where = botId ? " WHERE bot_id = ?" : "";
+    const countParams = botId ? [botId] : [];
+    const pageParams = botId ? [botId, limit, offset] : [limit, offset];
+    const countRow = this.db.prepare(`SELECT COUNT(*) AS c FROM audit_logs${where}`).get(...countParams) as { c: number };
     const rows = this.db
-      .prepare("SELECT * FROM audit_logs ORDER BY started_at DESC LIMIT ? OFFSET ?")
-      .all(limit, offset) as Record<string, unknown>[];
+      .prepare(`SELECT * FROM audit_logs${where} ORDER BY started_at DESC LIMIT ? OFFSET ?`)
+      .all(...pageParams) as Record<string, unknown>[];
     const logs = rows.map((r) => this.mapAudit(r));
     return { logs, total: countRow.c };
   }
@@ -919,7 +926,9 @@ export class Store {
 
   /** Usage broken down by one audit dimension (engine or model). Rows with a
    *  NULL dimension (pre-multi-engine history) roll into `fallbackLabel`. */
-  private getAuditBreakdown(column: "engine" | "model", fallbackLabel: string, sinceTs: number, limit = 8): Array<{ key: string; tasks: number; costUsd: number; tokens: number }> {
+  private getAuditBreakdown(column: "engine" | "model", fallbackLabel: string, sinceTs: number, limit = 8, botId?: string): Array<{ key: string; tasks: number; costUsd: number; tokens: number }> {
+    const botFilter = botId ? " AND bot_id = ?" : "";
+    const params = botId ? [sinceTs, botId, limit] : [sinceTs, limit];
     const rows = this.db
       .prepare(
         `SELECT
@@ -928,12 +937,12 @@ export class Store {
            COALESCE(SUM(cost_usd), 0) AS costUsd,
            COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens
          FROM audit_logs
-         WHERE started_at >= ?
+         WHERE started_at >= ?${botFilter}
          GROUP BY ${column}
          ORDER BY tasks DESC
          LIMIT ?`,
       )
-      .all(sinceTs, limit) as Array<Record<string, unknown>>;
+      .all(...params) as Array<Record<string, unknown>>;
     // Map NULL (pre-multi-engine history) to the fallback label AFTER grouping
     // and merge it with any real rows that share the fallback value.
     const merged = new Map<string, { key: string; tasks: number; costUsd: number; tokens: number }>();
@@ -957,7 +966,7 @@ export class Store {
     }));
   }
 
-  getAuditStats(sinceTs = 0): {
+  getAuditStats(sinceTs = 0, botId?: string): {
     totalTasks: number;
     doneTasks: number;
     errorTasks: number;
@@ -967,6 +976,8 @@ export class Store {
     byEngine: Array<{ key: string; tasks: number; costUsd: number; tokens: number }>;
     byModel: Array<{ key: string; tasks: number; costUsd: number; tokens: number }>;
   } {
+    const botFilter = botId ? " AND bot_id = ?" : "";
+    const params = botId ? [sinceTs, botId] : [sinceTs];
     const row = this.db
       .prepare(
         `SELECT
@@ -977,9 +988,9 @@ export class Store {
            COALESCE(SUM(cost_usd), 0) AS totalCostUsd,
            COALESCE(SUM(input_tokens + output_tokens), 0) AS totalTokens
          FROM audit_logs
-         WHERE started_at >= ?`,
+         WHERE started_at >= ?${botFilter}`,
       )
-      .get(sinceTs) as Record<string, number>;
+      .get(...params) as Record<string, number>;
     return {
       totalTasks: row.totalTasks || 0,
       doneTasks: row.doneTasks || 0,
@@ -987,8 +998,8 @@ export class Store {
       abortedTasks: row.abortedTasks || 0,
       totalCostUsd: row.totalCostUsd || 0,
       totalTokens: row.totalTokens || 0,
-      byEngine: this.getAuditBreakdown("engine", "claude", sinceTs),
-      byModel: this.getAuditBreakdown("model", "default", sinceTs),
+      byEngine: this.getAuditBreakdown("engine", "claude", sinceTs, 8, botId),
+      byModel: this.getAuditBreakdown("model", "default", sinceTs, 8, botId),
     };
   }
 
@@ -998,7 +1009,7 @@ export class Store {
     return this.mapAudit(r);
   }
 
-  getDailyAnalytics(days = 7): Array<{
+  getDailyAnalytics(days = 7, botId?: string): Array<{
     date: string;
     totalTasks: number;
     doneTasks: number;
@@ -1008,6 +1019,8 @@ export class Store {
     totalTokens: number;
   }> {
     const sinceTs = Date.now() - days * 24 * 60 * 60 * 1000;
+    const botFilter = botId ? " AND bot_id = ?" : "";
+    const params = botId ? [sinceTs, botId] : [sinceTs];
     const rows = this.db
       .prepare(
         `SELECT
@@ -1019,11 +1032,11 @@ export class Store {
            COALESCE(SUM(cost_usd), 0) AS totalCostUsd,
            COALESCE(SUM(input_tokens + output_tokens), 0) AS totalTokens
          FROM audit_logs
-         WHERE started_at >= ?
+         WHERE started_at >= ?${botFilter}
          GROUP BY date
          ORDER BY date ASC`,
       )
-      .all(sinceTs) as Array<Record<string, unknown>>;
+      .all(...params) as Array<Record<string, unknown>>;
 
     return rows.map((r) => ({
       date: (r.date as string) || "Unknown",
@@ -1036,10 +1049,12 @@ export class Store {
     }));
   }
 
-  getToolUsageDistribution(): Array<{ tool: string; count: number }> {
+  getToolUsageDistribution(botId?: string): Array<{ tool: string; count: number }> {
+    const where = "tools IS NOT NULL AND tools != '' AND tools != '[]'" + (botId ? " AND bot_id = ?" : "");
+    const params = botId ? [botId] : [];
     const rows = this.db
-      .prepare("SELECT tools FROM audit_logs WHERE tools IS NOT NULL AND tools != '' AND tools != '[]'")
-      .all() as Array<{ tools: string }>;
+      .prepare(`SELECT tools FROM audit_logs WHERE ${where}`)
+      .all(...params) as Array<{ tools: string }>;
 
     const counts = new Map<string, number>();
     for (const r of rows) {

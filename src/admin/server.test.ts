@@ -293,3 +293,126 @@ test("AdminServer: 413 Payload Too Large for body > 1MB and 415 for missing appl
     store.close();
   }
 });
+
+test("AdminServer: /admin/api/bots returns every bot with live active/queued counters", async () => {
+  const config = makeConfig(18160);
+  const store = new Store(":memory:");
+  const regA = new Registry(store, { botId: "alpha" });
+  const regB = new Registry(store, { botId: "beta" });
+  const server = new AdminServer(
+    config,
+    store,
+    regA,
+    undefined,
+    undefined,
+    [regA, regB],
+    [],
+    [
+      { id: "alpha", username: "alpha_bot", allowedUsers: [1, 2], maxParallelTasks: 2, engine: "claude", defaultProject: "/p/a" },
+      { id: "beta", username: "beta_bot", allowedUsers: [3] },
+    ],
+  );
+
+  // One queued task each; counters come from the live registries.
+  regA.enqueue(101, { prompt: { text: "hi" }, displayText: "hi" });
+  regB.enqueue(202, { prompt: { text: "yo" }, displayText: "yo" });
+
+  await server.start();
+  try {
+    const res = await fetch("http://127.0.0.1:18160/admin/api/bots", {
+      headers: { Authorization: "Bearer test-secret-key" },
+    });
+    assert.equal(res.status, 200);
+    const bots = (await res.json()) as Array<{
+      id: string; username: string; allowedUsers: number[]; activeTasks: number; queuedTasks: number;
+      maxParallelTasks?: number; engine?: string; defaultProject?: string;
+    }>;
+    assert.equal(bots.length, 2);
+    const alpha = bots.find((b) => b.id === "alpha")!;
+    const beta = bots.find((b) => b.id === "beta")!;
+    assert.equal(alpha.username, "alpha_bot");
+    assert.deepEqual(alpha.allowedUsers, [1, 2]);
+    assert.equal(alpha.activeTasks, 0);
+    assert.equal(alpha.queuedTasks, 1);
+    assert.equal(alpha.maxParallelTasks, 2);
+    assert.equal(alpha.engine, "claude");
+    assert.equal(alpha.defaultProject, "/p/a");
+    assert.equal(beta.queuedTasks, 1);
+    // Never leak a token: the response carries exactly these keys.
+    assert.ok(!JSON.stringify(bots).includes("dummy"));
+    assert.deepEqual(Object.keys(alpha).sort(), [
+      "activeTasks", "allowedUsers", "defaultProject", "engine", "id", "maxParallelTasks", "queuedTasks", "username",
+    ]);
+  } finally {
+    server.stop();
+    store.close();
+  }
+});
+
+test("AdminServer: ?bot=<unknown> is a 400, ?bot=all equals no filter", async () => {
+  const config = makeConfig(18161);
+  const store = new Store(":memory:");
+  const regA = new Registry(store, { botId: "alpha" });
+  const regB = new Registry(store, { botId: "beta" });
+  const server = new AdminServer(config, store, regA, undefined, undefined, [regA, regB], []);
+
+  await server.start();
+  try {
+    const h = { Authorization: "Bearer test-secret-key" };
+
+    // Unknown id -> 400 naming the offending id (not a 500), on every endpoint.
+    for (const ep of ["tasks", "audit", "stats", "cron", "bindings", "analytics/daily", "analytics/tools"]) {
+      const res = await fetch(`http://127.0.0.1:18161/admin/api/${ep}?bot=nope`, { headers: h });
+      assert.equal(res.status, 400, `${ep} rejects an unknown bot`);
+      const body = (await res.json()) as { error: string };
+      assert.ok(body.error.includes("nope"), `${ep} names the unknown bot id`);
+    }
+
+    // Empty string means "no filter", not an unknown id.
+    const emptyRes = await fetch("http://127.0.0.1:18161/admin/api/tasks?bot=", { headers: h });
+    assert.equal(emptyRes.status, 200);
+
+    // ?bot=all is equivalent to no parameter on every filtered endpoint.
+    for (const ep of ["tasks", "audit", "cron", "bindings", "analytics/daily", "analytics/tools", "stats"]) {
+      const plain = await fetch(`http://127.0.0.1:18161/admin/api/${ep}`, { headers: h });
+      const all = await fetch(`http://127.0.0.1:18161/admin/api/${ep}?bot=all`, { headers: h });
+      assert.equal(plain.status, 200);
+      assert.equal(all.status, 200);
+      assert.deepEqual(await plain.json(), await all.json(), `${ep}: bot=all matches unfiltered`);
+    }
+  } finally {
+    server.stop();
+    store.close();
+  }
+});
+
+test("AdminServer: /admin/api/tasks?bot=<id> only lists that bot's runs", async () => {
+  const config = makeConfig(18162);
+  const store = new Store(":memory:");
+  const regA = new Registry(store, { botId: "alpha" });
+  const regB = new Registry(store, { botId: "beta" });
+  const server = new AdminServer(config, store, regA, undefined, undefined, [regA, regB], []);
+
+  // Two live runs, one per bot (never finished, so they stay active).
+  regA.start(11, "/p", null, { text: "a" }, "a");
+  regB.start(22, "/p", null, { text: "b" }, "b");
+
+  await server.start();
+  try {
+    const h = { Authorization: "Bearer test-secret-key" };
+    const res = await fetch("http://127.0.0.1:18162/admin/api/tasks?bot=alpha", { headers: h });
+    assert.equal(res.status, 200);
+    const data = (await res.json()) as { activeTasks: Array<{ botId: string; chatId: number }> };
+    assert.equal(data.activeTasks.length, 1);
+    assert.equal(data.activeTasks[0]!.botId, "alpha");
+    assert.equal(data.activeTasks[0]!.chatId, 11);
+
+    const unfiltered = (await (await fetch("http://127.0.0.1:18162/admin/api/tasks", { headers: h })).json()) as {
+      activeTasks: Array<{ botId: string }>;
+    };
+    assert.deepEqual(unfiltered.activeTasks.map((t) => t.botId).sort(), ["alpha", "beta"]);
+  } finally {
+    server.stop();
+    store.close();
+  }
+});

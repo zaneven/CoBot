@@ -1,7 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { Store } from "./db.js";
+import { Store, type AuditLog } from "./db.js";
 import { existsSync, rmSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -772,4 +772,70 @@ test("forBot scopes every chat-scoped method without changing call shape", () =>
   assert.equal(store.listTasks(9).length, 0);
 
   assert.equal(store.forBot("default"), store, "default view is the store itself (zero overhead)");
+});
+
+// ── bot-scoped admin analytics ─────────────────────────────────────────
+
+test("admin analytics: botId narrows stats/daily/audit/tools; undefined is unchanged", () => {
+  const now = Date.now();
+  const mk = (id: string, over: Partial<AuditLog> = {}): AuditLog => ({
+    id,
+    chatId: 1,
+    sessionId: null,
+    prompt: "p",
+    tools: JSON.stringify(["Read", "Bash"]),
+    status: "done",
+    costUsd: 1,
+    durationMs: 10,
+    inputTokens: 10,
+    outputTokens: 5,
+    contextUsagePct: null,
+    startedAt: now,
+    endedAt: now,
+    ...over,
+  });
+  store.insertAudit(mk("a-1", { costUsd: 1 }), "A");
+  store.insertAudit(mk("a-2", { costUsd: 2, status: "error", tools: JSON.stringify(["Read"]) }), "A");
+  store.insertAudit(mk("b-1", { costUsd: 10, inputTokens: 100, outputTokens: 100 }), "B");
+
+  // getAuditStats
+  assert.equal(store.getAuditStats(0).totalTasks, 3);
+  assert.equal(store.getAuditStats(0).totalCostUsd, 13);
+  const aStats = store.getAuditStats(0, "A");
+  assert.equal(aStats.totalTasks, 2);
+  assert.equal(aStats.doneTasks, 1);
+  assert.equal(aStats.errorTasks, 1);
+  assert.equal(aStats.totalCostUsd, 3);
+  assert.equal(aStats.totalTokens, 30);
+  assert.equal(store.getAuditStats(0, "B").totalCostUsd, 10);
+
+  // getDailyAnalytics
+  assert.equal(store.getDailyAnalytics(7).reduce((n, d) => n + d.totalTasks, 0), 3);
+  const aDaily = store.getDailyAnalytics(7, "A");
+  assert.equal(aDaily.reduce((n, d) => n + d.totalTasks, 0), 2);
+  assert.equal(aDaily.reduce((n, d) => n + d.totalCostUsd, 0), 3);
+
+  // listAllAuditLogs: total is scoped; every row carries its botId.
+  const all = store.listAllAuditLogs(50, 0);
+  assert.equal(all.total, 3);
+  assert.deepEqual(all.logs.map((l) => l.botId).sort(), ["A", "A", "B"]);
+  const aLogs = store.listAllAuditLogs(50, 0, "A");
+  assert.equal(aLogs.total, 2);
+  assert.ok(aLogs.logs.every((l) => l.botId === "A"));
+
+  // getToolUsageDistribution
+  assert.deepEqual(
+    Object.fromEntries(store.getToolUsageDistribution().map((t) => [t.tool, t.count])),
+    { Read: 3, Bash: 2 },
+  );
+  assert.deepEqual(
+    Object.fromEntries(store.getToolUsageDistribution("A").map((t) => [t.tool, t.count])),
+    { Read: 2, Bash: 1 },
+  );
+
+  // undefined reproduces the unfiltered result exactly (same data, two calls).
+  assert.deepEqual(store.getAuditStats(0, undefined), store.getAuditStats(0));
+  assert.deepEqual(store.getDailyAnalytics(7, undefined), store.getDailyAnalytics(7));
+  assert.deepEqual(store.listAllAuditLogs(50, 0, undefined), store.listAllAuditLogs(50, 0));
+  assert.deepEqual(store.getToolUsageDistribution(undefined), store.getToolUsageDistribution());
 });

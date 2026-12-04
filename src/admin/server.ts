@@ -15,6 +15,17 @@ export class HttpError extends Error {
   }
 }
 
+/** Non-secret bot metadata the admin panel can display. Deliberately carries
+ *  no token (or anything derived from one). */
+export interface AdminBotInfo {
+  id: string;
+  username: string;
+  allowedUsers: number[];
+  maxParallelTasks?: number;
+  engine?: string;
+  defaultProject?: string;
+}
+
 // In-memory log buffer for live console streaming
 const LOG_BUFFER_MAX = 500;
 const logBuffer: string[] = [];
@@ -44,6 +55,9 @@ export class AdminServer {
     registries?: Registry[],
     /** One CronManager per bot, aligned by index with `registries`. */
     cronManagers?: CronManager[],
+    /** Non-secret per-bot metadata (id/username/allowedUsers/limits). Used by
+     *  /admin/api/bots; never carries a token. */
+    private bots?: AdminBotInfo[],
   ) {
     this.registries = registries && registries.length > 0 ? registries : [registry];
     this.cronManagers = cronManagers && cronManagers.length > 0 ? cronManagers : cronManager ? [cronManager] : [];
@@ -51,6 +65,35 @@ export class AdminServer {
 
   private registries: Registry[];
   private cronManagers: CronManager[];
+
+  /** All known bot ids (from the registries, which always exist). */
+  private botIds(): string[] {
+    return this.registries.map((r) => r.botId);
+  }
+
+  /**
+   * Resolve the optional `?bot=` filter. Returns `undefined` for "no filter"
+   * (missing, empty, or `all`), the id for a single bot, and throws a 400 for
+   * an id this process does not serve. An empty string is treated as absent,
+   * never as an unknown id.
+   */
+  private resolveBotFilter(url: URL, param = "bot"): string | undefined {
+    const raw = url.searchParams.get(param);
+    if (raw === null) return undefined;
+    const value = raw.trim();
+    if (value === "" || value === "all") return undefined;
+    if (!this.botIds().includes(value)) {
+      throw new HttpError(400, `Unknown bot id: ${value}`);
+    }
+    return value;
+  }
+
+  /** Map (botId, username) → display metadata for the requested ids. */
+  private botInfoById(): Map<string, AdminBotInfo> {
+    const map = new Map<string, AdminBotInfo>();
+    for (const b of this.bots ?? []) map.set(b.id, b);
+    return map;
+  }
 
   /** Resolve the cron manager that owns a bot (undefined bot id = first/legacy). */
   private managerFor(botId?: string): CronManager | undefined {
@@ -343,16 +386,39 @@ export class AdminServer {
       });
     }
 
+    // 1b. Per-bot metadata + live queue counters (never exposes a token).
+    if (pathname === "/admin/api/bots" && req.method === "GET") {
+      const info = this.botInfoById();
+      return json(
+        this.registries.map((r) => {
+          const meta = info.get(r.botId);
+          return {
+            id: r.botId,
+            username: meta?.username ?? "",
+            allowedUsers: meta?.allowedUsers ?? [],
+            activeTasks: r.activeRuns().length,
+            queuedTasks: r.listQueued().length,
+            maxParallelTasks: meta?.maxParallelTasks,
+            engine: meta?.engine,
+            defaultProject: meta?.defaultProject,
+          };
+        }),
+      );
+    }
+
     // 2. Dashboard Audit Statistics
     if (pathname === "/admin/api/stats" && req.method === "GET") {
       const since = Number(url.searchParams.get("since") || "0");
-      const stats = this.store.getAuditStats(since);
+      const botId = this.resolveBotFilter(url);
+      const stats = this.store.getAuditStats(since, botId);
       return json(stats);
     }
 
     // 3. Running & Queued Tasks
     if (pathname === "/admin/api/tasks" && req.method === "GET") {
-      const activeRuns = this.registries.flatMap((reg) =>
+      const botFilter = this.resolveBotFilter(url);
+      const regs = botFilter ? this.registries.filter((r) => r.botId === botFilter) : this.registries;
+      const activeRuns = regs.flatMap((reg) =>
         reg.activeRuns().map((r) => ({
           taskId: r.taskId,
           botId: reg.botId,
@@ -398,13 +464,19 @@ export class AdminServer {
     if (pathname === "/admin/api/audit" && req.method === "GET") {
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || "50")));
       const offset = Math.max(0, Number(url.searchParams.get("offset") || "0"));
-      const result = this.store.listAllAuditLogs(limit, offset);
+      const botId = this.resolveBotFilter(url);
+      const result = this.store.listAllAuditLogs(limit, offset, botId);
       return json(result);
     }
 
     // 6. Cron Jobs List & Operations
     if (pathname === "/admin/api/cron" && req.method === "GET") {
-      const botId = url.searchParams.get("botId") ?? undefined;
+      // `bot` is the cross-endpoint filter; `botId` is the legacy name this
+      // endpoint already accepted. `bot` wins when both are present.
+      const hasBotParam = url.searchParams.has("bot");
+      const botId = hasBotParam
+        ? this.resolveBotFilter(url, "bot")
+        : this.resolveBotFilter(url, "botId");
       const crons = this.store.listAllCron(botId);
       return json({ cronJobs: crons });
     }
@@ -440,7 +512,8 @@ export class AdminServer {
 
     // 7. Bindings & Dev Roots
     if (pathname === "/admin/api/bindings" && req.method === "GET") {
-      const bindings = this.store.listAllBindings();
+      const botId = this.resolveBotFilter(url);
+      const bindings = this.store.listAllBindings(botId);
       return json({
         bindings,
         bots: this.registries.map((r) => r.botId),
@@ -505,12 +578,14 @@ export class AdminServer {
     // 9. Multi-dimensional Analytics & Audit Detail (Phase 2)
     if (pathname === "/admin/api/analytics/daily" && req.method === "GET") {
       const days = Number(url.searchParams.get("days") || "7");
-      const dailyData = this.store.getDailyAnalytics(days);
+      const botId = this.resolveBotFilter(url);
+      const dailyData = this.store.getDailyAnalytics(days, botId);
       return json({ daily: dailyData });
     }
 
     if (pathname === "/admin/api/analytics/tools" && req.method === "GET") {
-      const toolDistribution = this.store.getToolUsageDistribution();
+      const botId = this.resolveBotFilter(url);
+      const toolDistribution = this.store.getToolUsageDistribution(botId);
       return json({ tools: toolDistribution });
     }
 

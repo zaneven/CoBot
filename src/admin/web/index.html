@@ -207,6 +207,23 @@
       display: flex; align-items: center; gap: 0.6rem;
     }
     header h1 .crumb { font-family: var(--font-mono); color: var(--text-faint); font-weight: 400; font-size: 0.8rem; }
+    header .header-right { display: flex; align-items: center; gap: 0.9rem; }
+    .bot-filter-wrap { display: flex; align-items: center; gap: 0.45rem; }
+    .bot-filter-wrap label {
+      font-size: 0.72rem; color: var(--text-faint);
+      font-family: var(--font-mono); letter-spacing: 0.04em;
+    }
+    .bot-filter-wrap select {
+      width: auto; min-width: 9rem;
+      padding: 0.32rem 0.55rem;
+      border-radius: var(--radius-sm);
+      background: var(--bg-color);
+      color: var(--text-main);
+      border: 1px solid var(--border-strong);
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+    }
+    .badge-bot { background: rgba(127, 180, 232, 0.10); color: var(--info); border-color: rgba(127, 180, 232, 0.3); }
 
     .status-badge {
       display: flex;
@@ -680,9 +697,15 @@
   <main>
     <header>
       <h1><span class="crumb">CoBot</span> / <span id="pageTitle">概览大盘</span></h1>
-      <div class="status-badge">
-        <div class="status-dot"></div>
-        系统运行正常
+      <div class="header-right">
+        <div class="bot-filter-wrap">
+          <label for="botFilter">BOT</label>
+          <select id="botFilter" onchange="onBotFilterChange(this.value)"><option value="">全部 bot</option></select>
+        </div>
+        <div class="status-badge">
+          <div class="status-dot"></div>
+          系统运行正常
+        </div>
       </div>
     </header>
 
@@ -708,6 +731,31 @@
           <div class="card-title">累计成本与 Token 消耗</div>
           <div class="card-value" id="valTotalCost">$0.00</div>
           <div class="card-sub" id="valTotalTokens">Tokens: 0</div>
+        </div>
+      </div>
+
+      <!-- Multi-bot overview (only when "all bots" is selected) -->
+      <div class="panel-container" id="botStatsPanel" style="display:none;">
+        <div class="panel-header">
+          <span>各 Bot 使用情况</span>
+          <span class="panel-tag">Per-Bot Usage</span>
+        </div>
+        <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Bot</th>
+              <th>运行中</th>
+              <th>排队</th>
+              <th>任务数</th>
+              <th>成本 ($USD)</th>
+              <th>Tokens</th>
+            </tr>
+          </thead>
+          <tbody id="botStatsBody">
+            <tr><td colspan="6" style="text-align:center; color:var(--text-faint); font-family:var(--font-mono); padding:1.6rem;">加载中...</td></tr>
+          </tbody>
+        </table>
         </div>
       </div>
 
@@ -766,6 +814,7 @@
         <table>
           <thead>
             <tr>
+              <th>Bot</th>
               <th>Task ID</th>
               <th>Chat ID</th>
               <th class="col-wrap">工程路径</th>
@@ -777,7 +826,7 @@
             </tr>
           </thead>
           <tbody id="activeTasksBody">
-            <tr><td colspan="8" style="text-align:center; color:var(--text-faint); font-family:var(--font-mono); padding:1.6rem;">暂无运行中的任务</td></tr>
+            <tr><td colspan="9" style="text-align:center; color:var(--text-faint); font-family:var(--font-mono); padding:1.6rem;">暂无运行中的任务</td></tr>
           </tbody>
         </table>
         </div>
@@ -795,6 +844,7 @@
         <table>
           <thead>
             <tr>
+              <th>Bot</th>
               <th>时间</th>
               <th>Chat ID</th>
               <th>Status</th>
@@ -807,7 +857,7 @@
             </tr>
           </thead>
           <tbody id="auditLogsBody">
-            <tr><td colspan="9" style="text-align:center; color:var(--text-faint); font-family:var(--font-mono); padding:1.6rem;">加载中...</td></tr>
+            <tr><td colspan="10" style="text-align:center; color:var(--text-faint); font-family:var(--font-mono); padding:1.6rem;">加载中...</td></tr>
           </tbody>
         </table>
         </div>
@@ -825,6 +875,7 @@
         <table>
           <thead>
             <tr>
+              <th>Bot</th>
               <th>Cron ID</th>
               <th>Chat ID</th>
               <th>Schedule</th>
@@ -835,7 +886,7 @@
             </tr>
           </thead>
           <tbody id="cronBody">
-            <tr><td colspan="7" style="text-align:center; color:var(--text-faint); font-family:var(--font-mono); padding:1.6rem;">加载中...</td></tr>
+            <tr><td colspan="8" style="text-align:center; color:var(--text-faint); font-family:var(--font-mono); padding:1.6rem;">加载中...</td></tr>
           </tbody>
         </table>
         </div>
@@ -1074,7 +1125,88 @@
     function saveApiKey(val) {
       apiKey = val;
       localStorage.setItem("cobot_admin_key", val);
-      if (!window.authEnabled || apiKey) refreshData();
+      if (!window.authEnabled || apiKey) loadBots().then(() => refreshData());
+    }
+
+    // ── Bot dimension ────────────────────────────────────────────────
+    // "" (or "all") = 全部 bot. Every read request carries this filter so the
+    // whole dashboard narrows to one bot; the backend rejects unknown ids.
+    let currentBotId = "";
+
+    function withBot(url) {
+      const sep = url.includes("?") ? "&" : "?";
+      return url + sep + "bot=" + encodeURIComponent(currentBotId || "all");
+    }
+
+    function botBadge(id) {
+      return `<span class="badge badge-bot">${escHtml(id || "default")}</span>`;
+    }
+
+    function onBotFilterChange(val) {
+      currentBotId = val || "";
+      refreshData();
+      loadBotStatsTable(true);
+    }
+
+    async function loadBots() {
+      if (window.authEnabled && !document.getElementById("apiKeyInput").value) return;
+      try {
+        const res = await fetch("/admin/api/bots", { headers: getHeaders() });
+        if (!res.ok) return;
+        const bots = await res.json();
+        const list = Array.isArray(bots) ? bots : [];
+        const sel = document.getElementById("botFilter");
+        if (!sel) return;
+        sel.innerHTML = '<option value="">全部 bot</option>' + list.map(b =>
+          `<option value="${escHtml(b.id)}">${escHtml(b.id)}${b.username ? " (" + escHtml(b.username) + ")" : ""}</option>`
+        ).join("");
+        // Preserve the user's choice if that bot still exists.
+        if (currentBotId && list.some(b => b.id === currentBotId)) sel.value = currentBotId;
+        else { currentBotId = ""; sel.value = ""; }
+      } catch (e) {}
+    }
+
+    /** Per-bot summary table; visible only in "全部 bot" mode. */
+    let botStatsLastFetch = 0;
+    let botStatsInFlight = false;
+    async function loadBotStatsTable(force = false) {
+      const panel = document.getElementById("botStatsPanel");
+      if (!panel) return;
+      if (currentBotId) { panel.style.display = "none"; return; }
+      panel.style.display = "";
+      // The 5 s refresh would otherwise fan out one /stats request per bot on
+      // every tick; 15 s is plenty for a fleet overview.
+      const now = Date.now();
+      if (!force && (botStatsInFlight || now - botStatsLastFetch < 15000)) return;
+      botStatsInFlight = true;
+      botStatsLastFetch = now;
+      const body = document.getElementById("botStatsBody");
+      const emptyRow = '<tr><td colspan="6" style="text-align:center; color:var(--text-faint); font-family:var(--font-mono); padding:1.6rem;">暂无 Bot 数据</td></tr>';
+      try {
+        const botsRes = await fetch("/admin/api/bots", { headers: getHeaders() });
+        if (!botsRes.ok) { body.innerHTML = emptyRow; botStatsLastFetch = 0; return; }
+        const bots = await botsRes.json();
+        if (!Array.isArray(bots) || bots.length === 0) { body.innerHTML = emptyRow; return; }
+        const rows = await Promise.all(bots.map(async (b) => {
+          let stats = {};
+          try {
+            const r = await fetch("/admin/api/stats?bot=" + encodeURIComponent(b.id), { headers: getHeaders() });
+            if (r.ok) stats = await r.json();
+          } catch (e) {}
+          return { b, stats };
+        }));
+        body.innerHTML = rows.map(({ b, stats }) => `
+          <tr>
+            <td>${botBadge(b.id)} ${b.username ? `<span style="color:var(--text-muted); font-size:0.74rem;">${escHtml(b.username)}</span>` : ""}</td>
+            <td>${b.activeTasks || 0}</td>
+            <td>${b.queuedTasks || 0}</td>
+            <td>${stats.totalTasks || 0}</td>
+            <td>$${(stats.totalCostUsd || 0).toFixed(4)}</td>
+            <td>${(stats.totalTokens || 0).toLocaleString()}</td>
+          </tr>
+        `).join("");
+      } catch (e) { body.innerHTML = emptyRow; botStatsLastFetch = 0; }
+      finally { botStatsInFlight = false; }
     }
 
     function getHeaders() {
@@ -1507,6 +1639,9 @@
       if (document.hidden) return;
       if (window.authEnabled && !document.getElementById("apiKeyInput").value) return;
 
+      // 0. Per-bot overview (only when showing all bots)
+      loadBotStatsTable();
+
       // 1. Fetch Status
       try {
         const res = await fetch("/admin/api/status", { headers: getHeaders() });
@@ -1520,7 +1655,7 @@
 
       // 2. Fetch Stats & Daily Analytics (Phase 2)
       try {
-        const res = await fetch("/admin/api/stats", { headers: getHeaders() });
+        const res = await fetch(withBot("/admin/api/stats"), { headers: getHeaders() });
         if (res.ok) {
           const stats = await res.json();
           document.getElementById("valTotalTasks").innerText = stats.totalTasks;
@@ -1539,7 +1674,7 @@
 
       // Render Phase 2 Daily Charts
       try {
-        const res = await fetch("/admin/api/analytics/daily?days=7", { headers: getHeaders() });
+        const res = await fetch(withBot("/admin/api/analytics/daily?days=7"), { headers: getHeaders() });
         if (res.ok) {
           const data = await res.json();
           const container = document.getElementById("dailySvgChartContainer");
@@ -1561,7 +1696,7 @@
 
       // Render Phase 2 Tools Breakdown
       try {
-        const res = await fetch("/admin/api/analytics/tools", { headers: getHeaders() });
+        const res = await fetch(withBot("/admin/api/analytics/tools"), { headers: getHeaders() });
         if (res.ok) {
           const data = await res.json();
           const container = document.getElementById("toolsBreakdownContainer");
@@ -1585,15 +1720,16 @@
 
       // 3. Fetch Active Tasks
       try {
-        const res = await fetch("/admin/api/tasks", { headers: getHeaders() });
+        const res = await fetch(withBot("/admin/api/tasks"), { headers: getHeaders() });
         if (res.ok) {
           const data = await res.json();
           const body = document.getElementById("activeTasksBody");
           if (!data.activeTasks || data.activeTasks.length === 0) {
-            body.innerHTML = '<tr><td colspan="8" style="text-align:center; color:var(--text-faint); font-family:var(--font-mono); padding:1.6rem;">暂无运行中的任务</td></tr>';
+            body.innerHTML = '<tr><td colspan="9" style="text-align:center; color:var(--text-faint); font-family:var(--font-mono); padding:1.6rem;">暂无运行中的任务</td></tr>';
           } else {
             body.innerHTML = data.activeTasks.map(t => `
               <tr>
+                <td>${botBadge(t.botId)}</td>
                 <td><code>${t.taskId.slice(0, 8)}...</code></td>
                 <td>${t.chatId}</td>
                 <td class="col-wrap">${t.projectPath}</td>
@@ -1613,12 +1749,13 @@
 
       // 4. Audit Logs (Phase 2 with View Track button)
       try {
-        const res = await fetch("/admin/api/audit?limit=30", { headers: getHeaders() });
+        const res = await fetch(withBot("/admin/api/audit?limit=30"), { headers: getHeaders() });
         if (res.ok) {
           const data = await res.json();
           const body = document.getElementById("auditLogsBody");
           body.innerHTML = data.logs.map(l => `
             <tr>
+              <td>${botBadge(l.botId)}</td>
               <td>${formatTime(l.startedAt)}</td>
               <td>${l.chatId}</td>
               <td><span class="badge badge-${l.status}">${l.status}</span></td>
@@ -1635,12 +1772,13 @@
 
       // 5. Cron Jobs
       try {
-        const res = await fetch("/admin/api/cron", { headers: getHeaders() });
+        const res = await fetch(withBot("/admin/api/cron"), { headers: getHeaders() });
         if (res.ok) {
           const data = await res.json();
           const body = document.getElementById("cronBody");
           body.innerHTML = data.cronJobs.map(c => `
             <tr>
+              <td>${botBadge(c.botId)}</td>
               <td><code>${c.id.slice(0, 8)}</code></td>
               <td>${c.chatId}</td>
               <td><code>${c.schedule}</code></td>
@@ -1655,7 +1793,7 @@
 
       // 6. Bindings & Rules
       try {
-        const res = await fetch("/admin/api/bindings", { headers: getHeaders() });
+        const res = await fetch(withBot("/admin/api/bindings"), { headers: getHeaders() });
         if (res.ok) {
           const data = await res.json();
           const body = document.getElementById("bindingsBody");
@@ -1858,7 +1996,7 @@
     // Initial Load & Auto Refresh Interval
     initAuthStatus().then(() => {
       fetchLogLevel();
-      refreshData();
+      loadBots().then(() => refreshData());
       initLogStream();
       setInterval(refreshData, 5000);
     });
