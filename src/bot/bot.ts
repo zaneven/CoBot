@@ -154,6 +154,7 @@ export function createBot(
   bot.hears(/^(Sessions?|会话)$/i,  (ctx) => handleSessions(ctx, config, store));
   bot.hears(/^(Projects?|项目)$/i,  (ctx) => handleProjects(ctx, config, store));
   bot.hears(/^(Engine|引擎)$/i,     (ctx) => handleEngine(ctx, config, store));
+  bot.hears(/^(Models?|模型)$/i,    (ctx) => handleModels(ctx, config, store));
   bot.hears(/^(Queue|队列)$/i,      (ctx) => handleQueue(ctx, registry));
   bot.hears(/^(Tasks?|任务)$/i,     (ctx) => handleTasks(ctx, store, registry));
   bot.hears(/^(Approve|审批)$/i,    (ctx) => handleApprove(ctx, store));

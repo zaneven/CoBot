@@ -98,7 +98,8 @@ export async function handleHelp(ctx: Context): Promise<void> {
 export function buildActionKeyboard(): Keyboard {
   return Keyboard.from([
     ["Projects", "Sessions", "New"],
-    ["Stop", "Queue", "Tasks"],
+    ["Engine", "Models", "Stop"],
+    ["Queue", "Tasks"],
   ]).resized();
 }
 

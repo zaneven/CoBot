@@ -229,9 +229,10 @@ test("/bot status shows hot-reload mode when COBOT_WATCH=1", async () => {
 test("buildActionKeyboard renders 2 rows of 3 English buttons without approval", () => {
   const kb = buildActionKeyboard();
   const raw = (kb as unknown as { keyboard: { text: string }[][] }).keyboard;
-  assert.equal(raw.length, 2, "must have exactly 2 rows");
+  assert.equal(raw.length, 3, "must have exactly 3 rows");
   assert.deepEqual(raw[0]!.map((b) => b.text), ["Projects", "Sessions", "New"]);
-  assert.deepEqual(raw[1]!.map((b) => b.text), ["Stop", "Queue", "Tasks"]);
+  assert.deepEqual(raw[1]!.map((b) => b.text), ["Engine", "Models", "Stop"]);
+  assert.deepEqual(raw[2]!.map((b) => b.text), ["Queue", "Tasks"]);
   const allTexts = raw.flat().map((b) => b.text);
   assert.ok(!allTexts.includes("审批"), "should not contain 审批");
   assert.ok(!allTexts.includes("Approve"), "should not contain Approve");
@@ -454,9 +455,10 @@ test("/bot status shows hot-reload mode when COBOT_WATCH=1", async () => {
 test("buildActionKeyboard renders 2 rows of 3 English buttons without approval", () => {
   const kb = buildActionKeyboard();
   const raw = (kb as unknown as { keyboard: { text: string }[][] }).keyboard;
-  assert.equal(raw.length, 2, "must have exactly 2 rows");
+  assert.equal(raw.length, 3, "must have exactly 3 rows");
   assert.deepEqual(raw[0]!.map((b) => b.text), ["Projects", "Sessions", "New"]);
-  assert.deepEqual(raw[1]!.map((b) => b.text), ["Stop", "Queue", "Tasks"]);
+  assert.deepEqual(raw[1]!.map((b) => b.text), ["Engine", "Models", "Stop"]);
+  assert.deepEqual(raw[2]!.map((b) => b.text), ["Queue", "Tasks"]);
   const allTexts = raw.flat().map((b) => b.text);
   assert.ok(!allTexts.includes("审批"), "should not contain 审批");
   assert.ok(!allTexts.includes("Approve"), "should not contain Approve");
