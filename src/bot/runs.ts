@@ -82,11 +82,20 @@ export interface RunOutcome {
  * per-chat overrides (/engine, /models) win, else the config defaults. The
  * model may be undefined, meaning "let the engine CLI pick its own default".
  */
-export function resolveEngineModel(store: Store, config: Config, chatId: number): { engine: Config["backend"]; model: string | undefined } {
-  const binding = store.getBinding(chatId);
-  const engine = binding?.engine ?? config.backend;
+export function resolveEngineModel(
+  store: Store,
+  config: Config,
+  chatId: number,
+  botId: string = "default",
+  /** Per-bot presets from telegram.bots[] — used only when the store has no
+   *  per-bot binding for this chat (or the binding has no override). */
+  defaults: { engine?: string; model?: string } = {},
+): { engine: Config["backend"]; model: string | undefined } {
+  const binding = store.getBinding(chatId, botId);
+  const engine = binding?.engine ?? (defaults.engine as Config["backend"] | undefined) ?? config.backend;
   const model =
     binding?.model ??
+    defaults.model ??
     (engine === "opencode"
       ? config.opencode?.model
       : engine === "agy"
@@ -148,13 +157,13 @@ export async function runTurn(opts: {
   const indicator = new SilenceIndicator(api, chatId);
   // Engine backend + model for this run: chat overrides win, else config defaults.
   // Model undefined means "don't set options.model" — the driver CLI picks its own default.
-  const { engine, model } = resolveEngineModel(store, config, chatId);
+  const { engine, model } = resolveEngineModel(store, config, chatId, registry.botId, registry.defaults);
 
   // Interactive tool approval: only for interactive tasks (cron runs
   // unattended → auto-approve) and only when the chat's mode is "interactive".
   // Otherwise the driver falls back to headless auto-approve.
   const approvalCfg = config.claude.approval;
-  const chatMode = store.getBinding(chatId)?.approvalMode ?? approvalCfg?.mode ?? "auto";
+  const chatMode = store.getBinding(chatId, registry.botId)?.approvalMode ?? approvalCfg?.mode ?? "auto";
   // A dsh chat with `dsh.autoApprove: false` gets the approval bridge even in
   // "auto" mode: dsh fails closed on an unanswered permission prompt, so the
   // bridge is what turns the runtime's own asks into concrete decisions.
@@ -662,7 +671,7 @@ export async function runOne(opts: RunOneOpts): Promise<RunOutcome> {
 
   // Guardrail: reject when the chat's daily spend/token quota is exhausted.
   // Single choke point for interactive, queued, and cron tasks.
-  const quota = checkQuota(chatId, store, config);
+  const quota = checkQuota(chatId, store, config, registry.botId);
   if (!quota.ok) {
     await api.sendMessage(chatId, `⚠️ ${quota.reason}`);
     return { status: "aborted", sessionId: undefined, tools: [] };
@@ -677,7 +686,7 @@ export async function runOne(opts: RunOneOpts): Promise<RunOutcome> {
   // Resolve the engine/model up front so the active-run record (and hence the
   // admin tasks view) shows what this run was dispatched with. runTurn resolves
   // the same values again for its dispatch options.
-  const { engine, model } = resolveEngineModel(store, config, chatId);
+  const { engine, model } = resolveEngineModel(store, config, chatId, registry.botId, registry.defaults);
   const run = registry.start(chatId, projectPath, sessionId, prompt, displayText, engine, model);
   const outcome = await runTurn({
     api,
@@ -712,7 +721,7 @@ export async function runOne(opts: RunOneOpts): Promise<RunOutcome> {
     model: outcome.model ?? null,
     startedAt: run.startedAt,
     endedAt: Date.now(),
-  });
+  }, registry.botId);
 
   registry.finish(chatId, outcome.status === "aborted" ? "aborted" : outcome.status === "error" ? "error" : "done");
   // Drain the next queued prompt (fire-and-forget; runOne starts synchronously).
@@ -748,7 +757,7 @@ function drainQueued(opts: { api: Api; chatId: number; config: Config; registry:
     return;
   }
 
-  const binding = store.getBinding(chatId);
+  const binding = store.getBinding(chatId, registry.botId);
   if (!binding) {
     void api.sendMessage(chatId, "❌ No project bound - cleared the queue.");
     registry.dropQueue(chatId);
@@ -765,7 +774,7 @@ function drainQueued(opts: { api: Api; chatId: number; config: Config; registry:
     registry,
     store,
     origin: "interactive",
-    onSessionId: (id) => store.setSessionId(chatId, id),
+    onSessionId: (id) => store.setSessionId(chatId, id, registry.botId),
   });
 }
 
@@ -784,19 +793,20 @@ export function checkQuota(
   chatId: number,
   store: Store,
   config: Config,
+  botId: string = "default",
 ): { ok: true } | { ok: false; reason: string } {
   const costCap = config.claude.dailyCostCapUsd;
   const tokenCap = config.claude.dailyTokenCap;
   if (costCap === undefined && tokenCap === undefined) return { ok: true };
   const since = startOfToday();
   if (costCap !== undefined) {
-    const used = store.sumCostSince(chatId, since);
+    const used = store.sumCostSince(chatId, since, botId);
     if (used >= costCap) {
       return { ok: false, reason: `今日花费额度已用尽（$${used.toFixed(2)} / $${costCap.toFixed(2)}）。` };
     }
   }
   if (tokenCap !== undefined) {
-    const used = store.sumTokensSince(chatId, since);
+    const used = store.sumTokensSince(chatId, since, botId);
     if (used >= tokenCap) {
       return { ok: false, reason: `今日 Token 额度已用尽（${used} / ${tokenCap}）。` };
     }
@@ -919,7 +929,7 @@ export function submitInteractive(opts: {
 }): void {
   const { api, chatId, prompt, displayText, config, registry, store } = opts;
   if (registry.isActive(chatId)) {
-    const binding = store.getBinding(chatId);
+    const binding = store.getBinding(chatId, registry.botId);
     const pos = registry.enqueue(chatId, {
       prompt,
       displayText,
@@ -929,7 +939,7 @@ export function submitInteractive(opts: {
     void api.sendMessage(chatId, `📋 Queued #${pos} (a task is running). /queue to view · /drop to cancel.`);
     return;
   }
-  const binding = store.getBinding(chatId);
+  const binding = store.getBinding(chatId, registry.botId);
   if (!binding) {
     void api.sendMessage(chatId, "No project selected. Use /projects to pick one.");
     return;
@@ -945,6 +955,6 @@ export function submitInteractive(opts: {
     registry,
     store,
     origin: "interactive",
-    onSessionId: (id) => store.setSessionId(chatId, id),
+    onSessionId: (id) => store.setSessionId(chatId, id, registry.botId),
   });
 }

@@ -1,3 +1,4 @@
+import type { Bot } from "grammy";
 import { dirname, join } from "node:path";
 import { loadConfig } from "./config.js";
 import { Store } from "./store/db.js";
@@ -8,19 +9,26 @@ import { approvalManager } from "./bot/approval.js";
 import { logger } from "./util/logger.js";
 import { createProxyAgent } from "./util/proxy.js";
 import { AdminServer } from "./admin/server.js";
+import type { CronManager } from "./scheduler/cron.js";
 import { getSharedDshClient } from "./dsh/client.js";
 
 async function main(): Promise<void> {
   const proxyAgent = createProxyAgent();
   const config = loadConfig();
 
+  const botsWithToken = config.telegramBots.filter((b) => b.token);
   if (!config.telegramToken) {
     logger.error("TELEGRAM_BOT_TOKEN not set. Copy .env.example to .env and configure it.");
     setTimeout(() => process.exit(1), 100);
     return;
   }
-  if (config.allowedUsers.size === 0) {
-    logger.warn("TELEGRAM_ALLOWED_USERS is empty — the bot will ignore everyone. Set it in .env.");
+  if (botsWithToken.length !== config.telegramBots.length) {
+    logger.error({ bots: config.telegramBots.map((b) => b.id) }, "one or more bots have no token — refusing to start");
+    setTimeout(() => process.exit(1), 100);
+    return;
+  }
+  if (config.telegramBots.some((b) => b.allowedUsers.size === 0)) {
+    logger.warn({ bots: config.telegramBots.filter((b) => b.allowedUsers.size === 0).map((b) => b.id) }, "some bots have an empty allowedUsers list — they will ignore everyone");
   }
   // devRoots' subdirectories are bindable too (isPathAllowed accepts any path
   // at/under a dev root), so this warning is only real when NEITHER an explicit
@@ -37,62 +45,94 @@ async function main(): Promise<void> {
   store.backfillAuditDefaults(config.backend, config.claude.model);
   const swept = store.sweepStaleRunning();
   if (swept.length) logger.warn({ swept: swept.length }, "marked stale 'running' tasks as aborted (leftover from a crashed run)");
-  const registry = new Registry(store, { mediaDir: join(dirname(config.dbPath), "media") });
+  const mediaDir = join(dirname(config.dbPath), "media");
   const recovered = store.listAllQueued().length;
   if (recovered) logger.warn({ recovered }, "recovered queued tasks from a previous run (will run as the chat drains)");
-  // /cron is registered inside createBot (CronManager needs bot.api, which only
-  // exists once the bot is constructed); here we just (re)schedule saved jobs.
-  const { bot, cron: cronManager } = createBot(config, store, registry, proxyAgent);
-  cronManager.startAll();
+  // One Registry + CronManager per bot, all over the same Store. The store
+  // facade passed to createBot scopes every chat-scoped query by bot id.
+  const botInstances: Bot[] = [];
+  const cronManagers: CronManager[] = [];
+  const registries: Registry[] = [];
+  for (const botConfig of config.telegramBots) {
+    const registry = new Registry(store, {
+      mediaDir,
+      botId: botConfig.id,
+      defaults: { projectPath: botConfig.defaultProject, engine: botConfig.engine, model: botConfig.model },
+    });
+    // /cron is registered inside createBot (CronManager needs bot.api, which
+    // only exists once the bot is constructed); here we (re)schedule its jobs.
+    const { bot, cron } = createBot(config, store, registry, proxyAgent, botConfig);
+    cron.startAll();
+    bot.catch((err) => logger.error({ botId: botConfig.id, err: String(err.error) }, "bot error"));
+    botInstances.push(bot);
+    cronManagers.push(cron);
+    registries.push(registry);
+  }
 
-  const adminServer = new AdminServer(config, store, registry, cronManager);
+  const adminServer = new AdminServer(
+    config,
+    store,
+    registries[0]!,
+    cronManagers[0],
+    undefined,
+    registries,
+    cronManagers,
+  );
   adminServer.start();
 
-  bot.catch((err) => logger.error({ err: String(err.error) }, "bot error"));
-
-  // Guard the Telegram handshake. If the proxy is down or api.telegram.org is
-  // unreachable, bot.init()/getMe() would hang silently for minutes (the bot
-  // process stays alive but never receives messages — i.e. "no response"). We
-  // fail fast with a clear log so the cause is obvious instead of a silent hang.
+  // Guard the Telegram handshake for every bot. If the proxy is down or
+  // api.telegram.org is unreachable, bot.init()/getMe() would hang silently for
+  // minutes (the process stays alive but never receives messages — i.e. "no
+  // response"). We fail fast with a clear log so the cause is obvious instead of
+  // a silent hang. Each bot is validated independently so the log names the
+  // offending bot id (never the token).
   const initTimeoutMs = 25000;
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error(`Telegram init timed out after ${initTimeoutMs / 1000}s — check network/proxy to api.telegram.org`)),
-        initTimeoutMs,
-      );
-      bot
-        .init()
-        .then(() => bot.api.getMe())
-        .then(() => {
-          clearTimeout(timer);
-          resolve();
-        })
-        .catch((e) => {
-          clearTimeout(timer);
-          reject(e);
-        });
-    });
-  } catch (err) {
-    logger.error({ err: String(err) }, "bot failed to initialize (cannot reach Telegram — check proxy/token)");
-    setTimeout(() => process.exit(1), 100);
-    return;
+  const meList: Array<{ botId: string; username?: string }> = [];
+  for (let i = 0; i < botInstances.length; i++) {
+    const bot = botInstances[i]!;
+    const botId = config.telegramBots[i]!.id;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error(`Telegram init timed out after ${initTimeoutMs / 1000}s — check network/proxy to api.telegram.org`)),
+          initTimeoutMs,
+        );
+        bot
+          .init()
+          .then(() => bot.api.getMe())
+          .then(() => {
+            clearTimeout(timer);
+            resolve();
+          })
+          .catch((e) => {
+            clearTimeout(timer);
+            reject(e);
+          });
+      });
+    } catch (err) {
+      logger.error({ botId, err: String(err) }, "bot failed to initialize (cannot reach Telegram — check proxy/token)");
+      setTimeout(() => process.exit(1), 100);
+      return;
+    }
+    const me = await bot.api.getMe();
+    meList.push({ botId, username: me.username });
   }
-  const me = await bot.api.getMe();
   logger.info(
-    { username: me.username, hermes: config.hermes.enabled, permissionMode: config.claude.permissionMode, allowDangerousSkip: config.claude.allowDangerousSkip, taskTimeoutMs: config.claude.taskTimeoutMs },
+    { bots: config.telegramBots.map((b) => b.id), usernames: meList.map((m) => m.username), hermes: config.hermes.enabled, permissionMode: config.claude.permissionMode, allowDangerousSkip: config.claude.allowDangerousSkip, taskTimeoutMs: config.claude.taskTimeoutMs },
     "CoBot bot started",
   );
 
-  // Register the command menu (the "/" quick-input list). Non-fatal: the bot
-  // still works if this fails (e.g. transient network error).
-  try {
-    await bot.api.setMyCommands(
-      BOT_COMMANDS.map(({ command, description }) => ({ command, description })),
-    );
-    logger.info({ count: BOT_COMMANDS.length }, "registered bot command menu");
-  } catch (err) {
-    logger.warn({ err: String(err) }, "failed to register bot command menu");
+  // Register the command menu (the "/" quick-input list) on each bot. Non-fatal:
+  // the bot still works if this fails (e.g. transient network error).
+  for (const bot of botInstances) {
+    try {
+      await bot.api.setMyCommands(
+        BOT_COMMANDS.map(({ command, description }) => ({ command, description })),
+      );
+      logger.info({ count: BOT_COMMANDS.length }, "registered bot command menu");
+    } catch (err) {
+      logger.warn({ err: String(err) }, "failed to register bot command menu");
+    }
   }
 
   // If this process was restarted via Telegram, tell the originating chat the
@@ -103,8 +143,11 @@ async function main(): Promise<void> {
   // valid token, not an active long-poll.
   const notifyCid = process.env.COBOT_NOTIFY_CID;
   if (notifyCid) {
+    // Only the bot that actually produced the notification can reach the chat
+    // (a chat id is per-bot). Default to index 0, the legacy single-bot case.
+    const notifyBotIdx = Math.min(Number(process.env.COBOT_NOTIFY_BOT ?? 0) | 0, botInstances.length - 1);
     try {
-      await bot.api.sendMessage(Number(notifyCid), "✅ CoBot 已重启成功，服务正常运行");
+      await botInstances[Math.max(0, notifyBotIdx)]!.api.sendMessage(Number(notifyCid), "✅ CoBot 已重启成功，服务正常运行");
       logger.info({ chatId: Number(notifyCid) }, "sent restart-success notification");
     } catch (err) {
       logger.warn({ err: String(err) }, "failed to send restart-success notification");
@@ -130,8 +173,10 @@ async function main(): Promise<void> {
       ];
       if (t.projectPath) lines.push("", `📁 ${t.projectPath}`);
       if (preview) lines.push(`📝 ${preview}`);
-      await bot.api.sendMessage(t.chatId, lines.join("\n"));
-      logger.info({ chatId: t.chatId, taskId: t.id }, "sent stale-task interrupt notification");
+      // Route to the bot that owns the row (legacy rows default to index 0 / "default").
+      const idx = Math.max(0, config.telegramBots.findIndex((b) => b.id === (t.botId ?? "default")));
+      await botInstances[idx]!.api.sendMessage(t.chatId, lines.join("\n"));
+      logger.info({ botId: config.telegramBots[idx]!.id, chatId: t.chatId, taskId: t.id }, "sent stale-task interrupt notification");
     } catch (err) {
       logger.warn({ chatId: t.chatId, taskId: t.id, err: String(err) }, "failed to send stale-task interrupt notification");
     }
@@ -143,7 +188,7 @@ async function main(): Promise<void> {
     shuttingDown = true;
     logger.info({ sig }, "shutting down");
     adminServer.stop();
-    cronManager.stopAll();
+    for (const cm of cronManagers) cm.stopAll();
     // The dsh runtime is a long-lived child; end it explicitly so no orphan
     // spawn survives the bot (launchd would otherwise leave it under the agent).
     try {
@@ -152,7 +197,7 @@ async function main(): Promise<void> {
       /* best effort */
     }
     try {
-      await bot.stop();
+      for (const b of botInstances) await b.stop();
     } catch {
       // Ignore stop errors (e.g. 409 Conflict during tsx watch reload)
     }
@@ -163,7 +208,9 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => void stop("SIGTERM"));
 
   // Long-polling with a SEPARATE token — coexists with Hermes's Telegram platform.
-  const startPolling = async (retries = 3): Promise<void> => {
+  // Every bot polls concurrently; one bot's start() blocks for the life of the
+  // process, so they must not be awaited in sequence.
+  const startPolling = async (bot: Bot, botId: string, retries = 3): Promise<void> => {
     try {
       await bot.start({
         drop_pending_updates: false,
@@ -172,14 +219,17 @@ async function main(): Promise<void> {
       });
     } catch (err: unknown) {
       if (retries > 0 && String(err).includes("409: Conflict")) {
-        logger.warn("Telegram 409 Conflict (previous bot instance disconnecting), retrying in 3s...");
+        logger.warn({ botId }, "Telegram 409 Conflict (previous bot instance disconnecting), retrying in 3s...");
         await new Promise((resolve) => setTimeout(resolve, 3000));
-        return startPolling(retries - 1);
+        return startPolling(bot, botId, retries - 1);
       }
+      logger.error({ botId, err: String(err) }, "bot polling stopped");
       throw err;
     }
   };
-  await startPolling();
+  await Promise.all(
+    botInstances.map((b, i) => startPolling(b, config.telegramBots[i]!.id)),
+  );
 }
 
 main().catch((err) => {

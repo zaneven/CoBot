@@ -72,3 +72,38 @@ test("auto mode is per-chat", () => {
   assert.equal(registry.isAuto(1), true);
   assert.equal(registry.isAuto(2), false, "chat 2 should not be affected");
 });
+
+// ── multi-bot isolation ─────────────────────────────────────────────────
+
+test("two Registries over one Store are invisible to each other", () => {
+  const alpha = new Registry(store, { mediaDir: ":memory:media", botId: "alpha" });
+  const beta = new Registry(store, { mediaDir: ":memory:media", botId: "beta" });
+
+  // Same numeric chat id, different bots: bindings are independent.
+  store.upsertBinding(500, "/proj/alpha", null, "alpha");
+  store.upsertBinding(500, "/proj/beta", null, "beta");
+  assert.equal(store.forBot("alpha").getBinding(500)!.projectPath, "/proj/alpha");
+  assert.equal(store.forBot("beta").getBinding(500)!.projectPath, "/proj/beta");
+  void alpha;
+  void beta;
+});
+
+test("two Registries: active runs and queues are per-bot", () => {
+  const alpha = new Registry(store, { mediaDir: ":memory:media", botId: "alpha" });
+  const beta = new Registry(store, { mediaDir: ":memory:media", botId: "beta" });
+
+  // A task active in alpha's chat 600 does not mark chat 600 active in beta.
+  alpha.start(600, "/p", null, { text: "x" }, "x");
+  assert.equal(alpha.isActive(600), true);
+  assert.equal(beta.isActive(600), false, "active state is per registry (per bot)");
+
+  // Queue isolation.
+  alpha.enqueue(601, { prompt: { text: "a" }, displayText: "a" });
+  assert.equal(alpha.queueLength(601), 1);
+  assert.equal(beta.queueLength(601), 0, "beta's queue is empty");
+  beta.enqueue(601, { prompt: { text: "b" }, displayText: "b" });
+  assert.equal(alpha.dequeue(601)?.prompt.text, "a");
+  assert.equal(beta.dequeue(601)?.prompt.text, "b");
+
+  alpha.finish(600, "done");
+});

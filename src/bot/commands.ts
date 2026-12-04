@@ -447,13 +447,19 @@ export async function handleText(ctx: Context, config: Config, store: Store, reg
 
   const binding = store.getBinding(chatId);
   if (!binding) {
-    await ctx.reply("No project selected. Use /projects to pick one.");
-    return;
+    // A bot can ship a default project (telegram.bots[].defaultProject): bind
+    // it lazily on the chat's first message so the preset sticks like /bind.
+    if (registry.defaults.projectPath) {
+      store.upsertBinding(chatId, registry.defaults.projectPath, null);
+    } else {
+      await ctx.reply("No project selected. Use /projects to pick one.");
+      return;
+    }
   }
   // dsh with no model for this chat: tell the user which models the local dsh
   // web service offers and let them pick — fire-and-forget, so the task below
   // starts immediately with the runtime default and never waits on discovery.
-  const { engine, model } = resolveEngineModel(store, config, chatId);
+  const { engine, model } = resolveEngineModel(store, config, chatId, registry.botId, registry.defaults);
   if (engine === "dsh" && !model) {
     void promptDshModelChoice({ api: ctx.api, chatId, config, store });
   }

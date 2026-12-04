@@ -82,3 +82,151 @@ test("loadConfig: default admin config has host 127.0.0.1 and empty apiKey", () 
   }
 });
 
+// ── multi-bot (telegram.bots[]) ─────────────────────────────────────────
+
+/** Write a temp yaml, run `fn`, always clean up. */
+function withYaml(name: string, body: string, fn: (path: string) => void): void {
+  const tmpPath = resolve(process.cwd(), name);
+  writeFileSync(tmpPath, body, "utf8");
+  try {
+    fn(tmpPath);
+  } finally {
+    if (existsSync(tmpPath)) unlinkSync(tmpPath);
+  }
+}
+
+test("loadConfig: telegram.bots[] parses per-bot token / allowedUsers / defaults", () => {
+  withYaml(
+    "config.test.bots.yaml",
+    [
+      "telegram:",
+      "  botToken: 'legacy-ignored'",
+      "  allowedUsers: [1]",
+      "  bots:",
+      "    - id: alpha",
+      "      token: 'test:token:a'",
+      "      allowedUsers: [11, '22']",
+      "      defaultProject: '/tmp/proj-a'",
+      "      engine: claude",
+      "      model: m-a",
+      "    - id: beta",
+      "      token: 'test:token:b'",
+      "",
+    ].join("\n"),
+    (p) => {
+      const config = loadConfig(p);
+      assert.equal(config.telegramBots.length, 2);
+      assert.deepEqual(config.telegramBots.map((b) => b.id), ["alpha", "beta"]);
+
+      const a = config.telegramBots[0]!;
+      assert.equal(a.token, "test:token:a");
+      assert.deepEqual([...a.allowedUsers], [11, 22]);
+      assert.equal(a.defaultProject, resolve("/tmp/proj-a"));
+      assert.equal(a.engine, "claude");
+      assert.equal(a.model, "m-a");
+
+      // beta inherits the top-level allowedUsers (no per-bot list).
+      const b = config.telegramBots[1]!;
+      assert.equal(b.token, "test:token:b");
+      assert.deepEqual([...b.allowedUsers], [1]);
+      assert.equal(b.defaultProject, undefined);
+
+      // Legacy field points at the first bot; the legacy token is ignored.
+      assert.equal(config.telegramToken, "test:token:a");
+    },
+  );
+});
+
+test("loadConfig: a missing bot id gets a stable index-based bot<N>", () => {
+  withYaml(
+    "config.test.bots-noid.yaml",
+    [
+      "telegram:",
+      "  bots:",
+      "    - token: 'test:token:a'",
+      "    - id: named",
+      "      token: 'test:token:b'",
+      "    - token: 'test:token:c'",
+      "",
+    ].join("\n"),
+    (p) => {
+      const ids = loadConfig(p).telegramBots.map((b) => b.id);
+      assert.deepEqual(ids, ["bot1", "named", "bot3"]);
+    },
+  );
+});
+
+test("loadConfig: without telegram.bots it falls back to a single 'default' bot", () => {
+  withYaml(
+    "config.test.nobots.yaml",
+    "telegram:\n  botToken: 'yaml-token-123'\n  allowedUsers: [999111, 888222]\n",
+    (p) => {
+      const config = loadConfig(p);
+      assert.equal(config.telegramBots.length, 1);
+      assert.equal(config.telegramBots[0]!.id, "default");
+      assert.equal(config.telegramBots[0]!.token, "yaml-token-123");
+      assert.deepEqual([...config.telegramBots[0]!.allowedUsers], [999111, 888222]);
+      assert.equal(config.telegramToken, "yaml-token-123");
+    },
+  );
+});
+
+test("loadConfig: duplicate bot token throws and never leaks the full token", () => {
+  const shared = "test:token:shared-secret-value";
+  withYaml(
+    "config.test.dup.yaml",
+    [
+      "telegram:",
+      "  bots:",
+      "    - id: alpha",
+      `      token: '${shared}'`,
+      "    - id: beta",
+      `      token: '${shared}'`,
+      "",
+    ].join("\n"),
+    (p) => {
+      let err: unknown;
+      try {
+        loadConfig(p);
+      } catch (e) {
+        err = e;
+      }
+      assert.ok(err instanceof Error, "expected a thrown Error");
+      const msg = (err as Error).message;
+      assert.ok(!msg.includes(shared), "error must not contain the full token");
+      assert.ok(msg.includes("alpha") && msg.includes("beta"), "error names both bot ids");
+      // Token fingerprint (first 6 hex chars of its sha256) is allowed.
+      assert.match(msg, /[0-9a-f]{6}/);
+    },
+  );
+});
+
+test("loadConfig: duplicate bot id throws", () => {
+  withYaml(
+    "config.test.dupid.yaml",
+    [
+      "telegram:",
+      "  bots:",
+      "    - id: same",
+      "      token: 'test:token:a'",
+      "    - id: same",
+      "      token: 'test:token:b'",
+      "",
+    ].join("\n"),
+    (p) => {
+      assert.throws(() => loadConfig(p), /duplicate telegram bot id 'same'/);
+    },
+  );
+});
+
+test("loadConfig: a bot entry without a token throws without echoing anything", () => {
+  withYaml(
+    "config.test.notoken.yaml",
+    "telegram:\n  bots:\n    - id: empty\n",
+    (p) => {
+      assert.throws(() => loadConfig(p), /no token/);
+    },
+  );
+});
+
+

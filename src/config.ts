@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync, existsSync, readdirSync, type Dirent } from "node:fs";
 import { resolve } from "node:path";
+import { createHash } from "node:crypto";
 import dotenv from "dotenv";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { logger } from "./util/logger.js";
@@ -48,6 +49,21 @@ export interface AdminConfig {
   apiKey: string;
 }
 
+/** One Telegram Bot identity carried by this process. Every chat-scoped row is
+ *  keyed by `(id, chatId)` — the same numeric chat id in two bots is two
+ *  different chats. Only `id` is safe to log; `token` is a secret. */
+export interface TelegramBotConfig {
+  id: string;
+  token: string;
+  allowedUsers: Set<number>;
+  /** Default project for a fresh binding (undefined = no preset). */
+  defaultProject?: string;
+  /** Default engine backend for a fresh binding (undefined = config.backend). */
+  engine?: string;
+  /** Default model for a fresh binding (undefined = the engine's own default). */
+  model?: string;
+}
+
 export type EngineBackend = "claude" | "opencode" | "agy" | "dsh";
 
 export interface OpenCodeConfig {
@@ -91,7 +107,14 @@ export interface DshConfig {
 }
 
 export interface Config {
+  /** Token of the first bot. Kept for compatibility (media download URL
+   *  building and the single-bot startup path); prefer `telegramBots[].token`
+   *  in new code. Always equals `telegramBots[0]?.token ?? ""`. */
   telegramToken: string;
+  /** All Telegram bot identities this process serves. Never empty: with no
+   *  `telegram.bots` configured it holds a single `{ id: "default", … }` entry
+   *  built from the legacy single-token settings. */
+  telegramBots: TelegramBotConfig[];
   allowedUsers: Set<number>;
   backend: EngineBackend;
   claude: {
@@ -182,6 +205,16 @@ export interface YamlConfig {
   telegram?: {
     botToken?: string;
     allowedUsers?: number[] | string;
+    /** Multi-bot mode. When non-empty, each entry is one bot identity and the
+     *  legacy `botToken` above is ignored. Empty/absent = single-bot fallback. */
+    bots?: Array<{
+      id?: string;
+      token?: string;
+      allowedUsers?: (number | string)[];
+      defaultProject?: string;
+      engine?: string;
+      model?: string;
+    }>;
     maxEditChars?: number;
     pollTimeout?: number;
     flushMs?: number;
@@ -289,6 +322,84 @@ export function clampTurns(v: number | undefined): number | undefined {
     logger.warn({ requested: v, capped: MAX_TURNS }, "maxTurns exceeds cap; clamped");
   }
   return capped;
+}
+
+/** sha256 of a token, first 6 hex chars — safe to log / show in errors. */
+export function tokenFingerprint(token: string): string {
+  return createHash("sha256").update(token).digest("hex").slice(0, 6);
+}
+
+/** Normalize `telegram.bots[]` into the runtime list. Rules:
+ *  - non-empty list → one entry per item; a missing `id` becomes `bot<N>`
+ *    (N = 1-based index, stable across reloads as long as order is unchanged);
+ *    `allowedUsers` defaults to the top-level list; a blank token is an error.
+ *  - empty/absent list → one legacy entry `{ id: "default", token, allowedUsers }`
+ *    so single-bot behaviour is byte-for-byte unchanged.
+ *  - duplicate tokens are rejected (two pollers on one token would fight over
+ *    Telegram's 409 long-poll lock). Error text carries bot ids + token
+ *    fingerprints only — never the token itself. */
+export function normalizeTelegramBots(
+  yaml: YamlConfig,
+  legacyToken: string,
+  legacyAllowedUsers: Set<number>,
+): TelegramBotConfig[] {
+  const raw = yaml.telegram?.bots;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return [{ id: "default", token: legacyToken, allowedUsers: legacyAllowedUsers }];
+  }
+
+  const bots: TelegramBotConfig[] = raw.map((entry, idx) => {
+    const id = (entry?.id ?? "").trim() || `bot${idx + 1}`;
+    const token = (entry?.token ?? "").trim();
+    if (!token) {
+      throw new Error(`telegram.bots[${idx}] (id=${id}) has no token`);
+    }
+    const allowedUsers = Array.isArray(entry?.allowedUsers) && entry.allowedUsers.length > 0
+      ? new Set(
+          entry.allowedUsers
+            .map((u) => Number(u))
+            .filter((n) => Number.isFinite(n)),
+        )
+      : legacyAllowedUsers;
+    const defaultProject = entry?.defaultProject ? resolve(entry.defaultProject) : undefined;
+    return {
+      id,
+      token,
+      allowedUsers,
+      defaultProject,
+      engine: entry?.engine,
+      model: entry?.model,
+    };
+  });
+
+  // Reject duplicate ids as well: they would collide in logs and in the
+  // admin's per-bot grouping even when tokens are unique.
+  const seenIds = new Map<string, number>();
+  bots.forEach((b, idx) => {
+    const prev = seenIds.get(b.id);
+    if (prev !== undefined) {
+      throw new Error(`duplicate telegram bot id '${b.id}' (bots[${prev}] and bots[${idx}])`);
+    }
+    seenIds.set(b.id, idx);
+  });
+
+  // Duplicate tokens: never echo the token; show the two bot ids and the
+  // shared token's fingerprint so an operator can tell which pair collides.
+  const byToken = new Map<string, string[]>();
+  for (const b of bots) {
+    const ids = byToken.get(b.token) ?? [];
+    ids.push(b.id);
+    byToken.set(b.token, ids);
+  }
+  for (const [tok, ids] of byToken) {
+    if (ids.length > 1) {
+      throw new Error(
+        `duplicate telegram bot token (sha256:${tokenFingerprint(tok)}) shared by bots: ${ids.join(", ")}`,
+      );
+    }
+  }
+
+  return bots;
 }
 
 export function loadConfig(configPath = resolve(process.cwd(), "config.yaml")): Config {
@@ -425,8 +536,11 @@ export function loadConfig(configPath = resolve(process.cwd(), "config.yaml")): 
     webTimeoutMs: envNum("DSH_WEB_TIMEOUT_MS") ?? yaml.dsh?.webTimeoutMs ?? 5000,
   };
 
+  const telegramBots = normalizeTelegramBots(yaml, token, allowedUsers);
+
   return {
-    telegramToken: token,
+    telegramToken: telegramBots[0]?.token || token,
+    telegramBots,
     allowedUsers,
     backend,
     claude: {

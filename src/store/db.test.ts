@@ -547,3 +547,165 @@ test("getAuditStats breaks usage down by engine and model", () => {
   assert.equal(models["gpt-5"]!.tasks, 1);
   assert.equal(models["default"]!.tasks, 1, "NULL-model history rolls into the default bucket");
 });
+
+// ── multi-bot identity (bot_id) ─────────────────────────────────────────
+
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+
+/** Build a legacy-shaped DB (single-column bindings PK, no bot_id columns),
+ *  then hand it to a Store so migrate() has to upgrade it. */
+function withLegacyDb(fn: (dbPath: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "cobot-mig-"));
+  const dbPath = join(dir, "legacy.db");
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE bindings (
+      chat_id INTEGER PRIMARY KEY,
+      project_path TEXT NOT NULL,
+      session_id TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE running_tasks (
+      id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, project_path TEXT NOT NULL,
+      session_id TEXT, prompt TEXT NOT NULL, status TEXT NOT NULL,
+      started_at INTEGER NOT NULL, ended_at INTEGER
+    );
+    CREATE TABLE cron_jobs (
+      id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, project_path TEXT NOT NULL,
+      schedule TEXT NOT NULL, prompt TEXT NOT NULL, claude_session_id TEXT,
+      enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, last_run_at INTEGER
+    );
+    CREATE TABLE queued_tasks (
+      id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, project_path TEXT,
+      prompt TEXT NOT NULL, display_text TEXT NOT NULL, media TEXT,
+      origin TEXT NOT NULL DEFAULT 'interactive', cron_job_id TEXT, created_at INTEGER NOT NULL
+    );
+    CREATE TABLE audit_logs (
+      id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, session_id TEXT, prompt TEXT NOT NULL,
+      tools TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL, cost_usd REAL, duration_ms REAL,
+      input_tokens INTEGER, output_tokens INTEGER, context_usage_pct REAL,
+      started_at INTEGER NOT NULL, ended_at INTEGER
+    );
+    INSERT INTO bindings (chat_id, project_path, session_id, created_at, updated_at)
+      VALUES (42, '/legacy/proj', 'sess-old', 1000, 2000);
+    INSERT INTO cron_jobs (id, chat_id, project_path, schedule, prompt, claude_session_id, enabled, created_at)
+      VALUES ('c-legacy', 42, '/legacy/proj', '0 9 * * *', 'legacy job', NULL, 1, 1000);
+  `);
+  db.close();
+  try {
+    fn(dbPath);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("migrate: rebuilds bindings with PRIMARY KEY (bot_id, chat_id)", () => {
+  withLegacyDb((dbPath) => {
+    new Store(dbPath); // constructor runs migrate()
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      const pkCols = (db.prepare("PRAGMA table_info(bindings)").all() as { name: string; pk: number }[])
+        .filter((c) => c.pk > 0)
+        .sort((a, b) => a.pk - b.pk)
+        .map((c) => c.name);
+      assert.deepEqual(pkCols, ["bot_id", "chat_id"]);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+test("migrate: legacy bindings are copied and stamped bot_id='default'", () => {
+  withLegacyDb((dbPath) => {
+    const s = new Store(dbPath);
+    try {
+      const b = s.getBinding(42)!;
+      assert.ok(b);
+      assert.equal(b.botId, "default");
+      assert.equal(b.projectPath, "/legacy/proj");
+      assert.equal(b.sessionId, "sess-old");
+      assert.deepEqual(s.getBinding(42, "other"), undefined, "no row under another bot");
+    } finally {
+      s.close();
+    }
+  });
+});
+
+test("migrate: adds bot_id to the other chat-scoped tables (legacy rows = default)", () => {
+  withLegacyDb((dbPath) => {
+    const s = new Store(dbPath);
+    try {
+      // The legacy cron row is visible only under 'default'.
+      assert.equal(s.listCron(42, "default").length, 1);
+      assert.equal(s.listCron(42, "other").length, 0);
+      assert.equal(s.listAllCron("default").length, 1);
+      assert.equal(s.listAllCron("other").length, 0);
+    } finally {
+      s.close();
+    }
+
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      for (const table of ["bindings", "running_tasks", "queued_tasks", "cron_jobs", "audit_logs"]) {
+        const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+        assert.ok(cols.some((c) => c.name === "bot_id"), `${table} has bot_id`);
+      }
+    } finally {
+      db.close();
+    }
+  });
+});
+
+test("migrate: running twice is idempotent (no data loss, no errors)", () => {
+  withLegacyDb((dbPath) => {
+    const first = new Store(dbPath);
+    first.close();
+    // Second open re-runs SCHEMA + migrate() over the already-migrated file.
+    const second = new Store(dbPath);
+    try {
+      assert.equal(second.getBinding(42)!.projectPath, "/legacy/proj");
+      assert.equal(second.listAllCron("default").length, 1);
+    } finally {
+      second.close();
+    }
+  });
+});
+
+test("bindings are isolated per bot for the same chat id", () => {
+  store.upsertBinding(7, "/a", null, "alpha");
+  store.upsertBinding(7, "/b", "sess-b", "beta");
+  assert.equal(store.getBinding(7, "alpha")!.projectPath, "/a");
+  assert.equal(store.getBinding(7, "beta")!.projectPath, "/b");
+  assert.equal(store.getBinding(7, "beta")!.sessionId, "sess-b");
+  // Legacy default is untouched by either.
+  assert.deepEqual(store.getBinding(7), undefined);
+});
+
+test("forBot scopes every chat-scoped method without changing call shape", () => {
+  const alpha = store.forBot("alpha");
+  alpha.upsertBinding(9, "/alpha-proj", null);
+  alpha.setSessionId(9, "sess-alpha");
+  alpha.setModel(9, "model-a");
+  assert.equal(store.getBinding(9, "alpha")!.projectPath, "/alpha-proj");
+  assert.equal(store.getBinding(9, "alpha")!.sessionId, "sess-alpha");
+  assert.equal(store.getBinding(9, "alpha")!.model, "model-a");
+  // Nothing leaked into default or another bot.
+  assert.deepEqual(store.getBinding(9), undefined);
+  assert.deepEqual(store.getBinding(9, "beta"), undefined);
+
+  // Queue + tasks all follow the same scope.
+  alpha.enqueueTask({ id: "q-1", chatId: 9, projectPath: "/p", prompt: "hi", displayText: "hi", media: null, origin: "interactive", cronJobId: null, createdAt: 1 });
+  assert.equal(alpha.queueLength(9), 1);
+  assert.equal(store.queueLength(9), 0, "default bot sees no queue");
+  assert.equal(alpha.dequeueTask(9)?.id, "q-1");
+
+  alpha.insertTask({ id: "t-1", chatId: 9, projectPath: "/p", sessionId: null, prompt: "x", status: "done", startedAt: 1, endedAt: 2 });
+  assert.equal(alpha.listTasks(9).length, 1);
+  assert.equal(store.listTasks(9).length, 0);
+
+  assert.equal(store.forBot("default"), store, "default view is the store itself (zero overhead)");
+});

@@ -8,6 +8,8 @@ import { logger } from "../util/logger.js";
 export type EngineBackend = "claude" | "opencode" | "agy" | "dsh";
 
 export interface Binding {
+  /** Owning bot identity (multi-bot mode); "default" for legacy rows. */
+  botId?: string;
   chatId: number;
   projectPath: string;
   /** Active session UUID for this chat (null = fresh next run). */
@@ -27,6 +29,8 @@ export type ApprovalMode = "auto" | "interactive";
 
 export interface RunningTask {
   id: string;
+  /** Owning bot identity (multi-bot mode); "default" for legacy rows. */
+  botId?: string;
   chatId: number;
   projectPath: string;
   sessionId: string | null;
@@ -42,6 +46,8 @@ export interface RunningTask {
 
 export interface CronJob {
   id: string;
+  /** Owning bot identity (multi-bot mode); "default" for legacy rows. */
+  botId?: string;
   chatId: number;
   projectPath: string;
   schedule: string;
@@ -60,6 +66,8 @@ export interface CronJob {
  */
 export interface QueuedTask {
   id: string;
+  /** Owning bot identity (multi-bot mode); "default" for legacy rows. */
+  botId?: string;
   chatId: number;
   /** Project path captured at enqueue (intent); null = resolve binding on drain. */
   projectPath: string | null;
@@ -109,17 +117,20 @@ export interface AuditLog {
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS bindings (
-  chat_id    INTEGER PRIMARY KEY,
+  bot_id     TEXT NOT NULL DEFAULT 'default',
+  chat_id    INTEGER NOT NULL,
   project_path TEXT NOT NULL,
   session_id TEXT,
   approval_mode TEXT,
   model TEXT,
   engine TEXT,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (bot_id, chat_id)
 );
 CREATE TABLE IF NOT EXISTS running_tasks (
   id           TEXT PRIMARY KEY,
+  bot_id       TEXT NOT NULL DEFAULT 'default',
   chat_id      INTEGER NOT NULL,
   project_path TEXT NOT NULL,
   session_id   TEXT,
@@ -132,6 +143,7 @@ CREATE TABLE IF NOT EXISTS running_tasks (
 );
 CREATE TABLE IF NOT EXISTS cron_jobs (
   id                TEXT PRIMARY KEY,
+  bot_id            TEXT NOT NULL DEFAULT 'default',
   chat_id           INTEGER NOT NULL,
   project_path      TEXT NOT NULL,
   schedule          TEXT NOT NULL,
@@ -141,9 +153,10 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
   created_at        INTEGER NOT NULL,
   last_run_at       INTEGER
 );
-CREATE INDEX IF NOT EXISTS idx_running_chat ON running_tasks(chat_id);
+CREATE INDEX IF NOT EXISTS idx_running_project ON running_tasks(project_path);
 CREATE TABLE IF NOT EXISTS queued_tasks (
   id           TEXT PRIMARY KEY,
+  bot_id       TEXT NOT NULL DEFAULT 'default',
   chat_id      INTEGER NOT NULL,
   project_path TEXT,
   prompt       TEXT NOT NULL,
@@ -153,10 +166,10 @@ CREATE TABLE IF NOT EXISTS queued_tasks (
   cron_job_id  TEXT,
   created_at   INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_queued_chat ON queued_tasks(chat_id);
-CREATE INDEX IF NOT EXISTS idx_cron_chat ON cron_jobs(chat_id);
+CREATE INDEX IF NOT EXISTS idx_queued_project ON queued_tasks(project_path);
 CREATE TABLE IF NOT EXISTS audit_logs (
   id           TEXT PRIMARY KEY,
+  bot_id       TEXT NOT NULL DEFAULT 'default',
   chat_id      INTEGER NOT NULL,
   session_id   TEXT,
   prompt       TEXT NOT NULL,
@@ -202,16 +215,71 @@ CREATE INDEX IF NOT EXISTS idx_trace_audit ON trace_events(audit_id, created_at)
  *  files won't have `bindings.approval_mode` since CREATE TABLE IF NOT EXISTS
  *  doesn't extend existing tables. */
 function migrate(db: DB): void {
-  const cols = db.prepare("PRAGMA table_info(bindings)").all() as { name: string }[];
-  if (!cols.some((c) => c.name === "approval_mode")) {
+  // ---- multi-bot identity (bot_id) ----
+  // Older DBs may predate the approval_mode/model/engine columns too. Add them
+  // first so the bindings rebuild below can copy a complete column set.
+  let bindingsCols = db.prepare("PRAGMA table_info(bindings)").all() as { name: string }[];
+  if (!bindingsCols.some((c) => c.name === "approval_mode")) {
     db.exec("ALTER TABLE bindings ADD COLUMN approval_mode TEXT");
   }
-  if (!cols.some((c) => c.name === "model")) {
+  if (!bindingsCols.some((c) => c.name === "model")) {
     db.exec("ALTER TABLE bindings ADD COLUMN model TEXT");
   }
-  if (!cols.some((c) => c.name === "engine")) {
+  if (!bindingsCols.some((c) => c.name === "engine")) {
     db.exec("ALTER TABLE bindings ADD COLUMN engine TEXT");
   }
+  bindingsCols = db.prepare("PRAGMA table_info(bindings)").all() as { name: string }[];
+
+  // bindings: SQLite can't alter a primary key, so the whole table is rebuilt
+  // with PRIMARY KEY (bot_id, chat_id). Existing rows become bot 'default'.
+  // Guard: the presence of bot_id means a prior run already rebuilt it.
+  if (!bindingsCols.some((c) => c.name === "bot_id")) {
+    db.exec(`
+      CREATE TABLE bindings_new (
+        bot_id       TEXT NOT NULL DEFAULT 'default',
+        chat_id      INTEGER NOT NULL,
+        project_path TEXT NOT NULL,
+        session_id   TEXT,
+        approval_mode TEXT,
+        model TEXT,
+        engine TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (bot_id, chat_id)
+      );
+      INSERT INTO bindings_new (bot_id, chat_id, project_path, session_id, approval_mode, model, engine, created_at, updated_at)
+        SELECT 'default', chat_id, project_path, session_id, approval_mode, model, engine, created_at, updated_at FROM bindings;
+      DROP TABLE bindings;
+      ALTER TABLE bindings_new RENAME TO bindings;
+    `);
+  }
+
+  // The other four chat-scoped tables only need a plain column. `audit_logs`
+  // is included because per-bot stats read it. Each ADD COLUMN is guarded with
+  // PRAGMA table_info (not try/catch) so a real failure still surfaces.
+  const botIdTables = ["running_tasks", "queued_tasks", "cron_jobs", "audit_logs"];
+  for (const table of botIdTables) {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+    if (!cols.some((c) => c.name === "bot_id")) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN bot_id TEXT NOT NULL DEFAULT 'default'`);
+    }
+  }
+  // Indexes are (re)created unconditionally — CREATE INDEX IF NOT EXISTS is
+  // already idempotent, and an old DB's single-column indexes would otherwise
+  // linger next to the new composite ones.
+  db.exec(`
+    DROP INDEX IF EXISTS idx_running_chat;
+    DROP INDEX IF EXISTS idx_queued_chat;
+    DROP INDEX IF EXISTS idx_cron_chat;
+    DROP INDEX IF EXISTS idx_audit_chat;
+    CREATE INDEX IF NOT EXISTS idx_running_chat ON running_tasks(bot_id, chat_id);
+    CREATE INDEX IF NOT EXISTS idx_running_project ON running_tasks(project_path);
+    CREATE INDEX IF NOT EXISTS idx_queued_chat ON queued_tasks(bot_id, chat_id);
+    CREATE INDEX IF NOT EXISTS idx_queued_project ON queued_tasks(project_path);
+    CREATE INDEX IF NOT EXISTS idx_cron_chat ON cron_jobs(bot_id, chat_id);
+    CREATE INDEX IF NOT EXISTS idx_audit_chat ON audit_logs(bot_id, chat_id, started_at);
+  `);
+
   const auditCols = db.prepare("PRAGMA table_info(audit_logs)").all() as { name: string }[];
   if (!auditCols.some((c) => c.name === "engine")) {
     db.exec("ALTER TABLE audit_logs ADD COLUMN engine TEXT");
@@ -253,15 +321,62 @@ export class Store {
     logger.debug({ dbPath }, "store initialized");
   }
 
+  /** Chat-scoped methods: each accepts `botId` as its trailing argument. */
+  private static readonly BOT_SCOPED_METHODS = [
+    "getBinding",
+    "upsertBinding",
+    "setSessionId",
+    "setApprovalMode",
+    "setModel",
+    "setEngine",
+    "clearBinding",
+    "insertTask",
+    "listTasks",
+    "listTasksByProject",
+    "insertCron",
+    "listCron",
+    "deleteCron",
+    "insertAudit",
+    "listAudit",
+    "sumCostSince",
+    "sumTokensSince",
+    "enqueueTask",
+    "dequeueTask",
+    "queueLength",
+    "queuedTasks",
+    "dropQueue",
+  ] as const;
+
+  /**
+   * Return a view of this Store whose chat-scoped calls are automatically
+   * scoped to `botId` — every listed method gets `botId` appended as its last
+   * argument. Handlers can keep their existing `store.getBinding(chatId)`
+   * call shape; the facade makes it read `WHERE bot_id = ?`.
+   *
+   * The returned object shares the same SQLite handle (methods resolve `db`
+   * through the prototype chain). "default" is returned as-is: the single-bot
+   * path stays exactly the code it was before multi-bot support.
+   */
+  forBot(botId: string): Store {
+    if (botId === "default") return this;
+    const scoped = Object.create(this) as Store;
+    for (const name of Store.BOT_SCOPED_METHODS) {
+      const fn = (this as unknown as Record<string, (...a: unknown[]) => unknown>)[name]!;
+      (scoped as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => fn.apply(this, [...args, botId]);
+    }
+    return scoped;
+  }
+
   // ---- bindings ----
-  getBinding(chatId: number): Binding | undefined {
+  getBinding(chatId: number, botId: string = "default"): Binding | undefined {
     const r = this.db
-      .prepare("SELECT chat_id, project_path, session_id, approval_mode, model, engine, created_at, updated_at FROM bindings WHERE chat_id = ?")
-      .get(chatId) as
-      | { chat_id: number; project_path: string; session_id: string | null; approval_mode: string | null; model: string | null; engine: string | null; created_at: number; updated_at: number }
+      .prepare("SELECT bot_id, chat_id, project_path, session_id, approval_mode, model, engine, created_at, updated_at FROM bindings WHERE bot_id = ? AND chat_id = ?")
+      .get(botId, chatId) as
+      | { bot_id: string; chat_id: number; project_path: string; session_id: string | null; approval_mode: string | null; model: string | null; engine: string | null; created_at: number; updated_at: number }
       | undefined;
     if (!r) return undefined;
     return {
+      botId: r.bot_id,
       chatId: r.chat_id,
       projectPath: r.project_path,
       sessionId: r.session_id,
@@ -273,63 +388,63 @@ export class Store {
     };
   }
 
-  upsertBinding(chatId: number, projectPath: string, sessionId: string | null = null): void {
+  upsertBinding(chatId: number, projectPath: string, sessionId: string | null = null, botId: string = "default"): void {
     const now = Date.now();
-    const existing = this.getBinding(chatId);
+    const existing = this.getBinding(chatId, botId);
     this.db
       .prepare(
-        `INSERT INTO bindings (chat_id, project_path, session_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(chat_id) DO UPDATE SET project_path = excluded.project_path, session_id = excluded.session_id, updated_at = excluded.updated_at`,
+        `INSERT INTO bindings (bot_id, chat_id, project_path, session_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(bot_id, chat_id) DO UPDATE SET project_path = excluded.project_path, session_id = excluded.session_id, updated_at = excluded.updated_at`,
       )
-      .run(chatId, projectPath, sessionId, existing?.createdAt ?? now, now);
+      .run(botId, chatId, projectPath, sessionId, existing?.createdAt ?? now, now);
   }
 
-  setSessionId(chatId: number, sessionId: string | null): void {
-    this.db.prepare("UPDATE bindings SET session_id = ?, updated_at = ? WHERE chat_id = ?").run(sessionId, Date.now(), chatId);
+  setSessionId(chatId: number, sessionId: string | null, botId: string = "default"): void {
+    this.db.prepare("UPDATE bindings SET session_id = ?, updated_at = ? WHERE bot_id = ? AND chat_id = ?").run(sessionId, Date.now(), botId, chatId);
   }
 
   /** Set the per-chat tool-approval mode. The binding must already exist. */
-  setApprovalMode(chatId: number, mode: ApprovalMode): void {
-    this.db.prepare("UPDATE bindings SET approval_mode = ?, updated_at = ? WHERE chat_id = ?").run(mode, Date.now(), chatId);
+  setApprovalMode(chatId: number, mode: ApprovalMode, botId: string = "default"): void {
+    this.db.prepare("UPDATE bindings SET approval_mode = ?, updated_at = ? WHERE bot_id = ? AND chat_id = ?").run(mode, Date.now(), botId, chatId);
   }
 
   /** Set the per-chat model override (null = clear it, follow config default).
    *  Takes effect on the next dispatched task; the binding must already exist. */
-  setModel(chatId: number, model: string | null): void {
-    this.db.prepare("UPDATE bindings SET model = ?, updated_at = ? WHERE chat_id = ?").run(model, Date.now(), chatId);
+  setModel(chatId: number, model: string | null, botId: string = "default"): void {
+    this.db.prepare("UPDATE bindings SET model = ?, updated_at = ? WHERE bot_id = ? AND chat_id = ?").run(model, Date.now(), botId, chatId);
   }
 
   /** Set the per-chat engine backend override (null = clear it, follow config default).
    *  Takes effect on the next dispatched task; the binding must already exist. */
-  setEngine(chatId: number, engine: EngineBackend | null): void {
-    this.db.prepare("UPDATE bindings SET engine = ?, updated_at = ? WHERE chat_id = ?").run(engine, Date.now(), chatId);
+  setEngine(chatId: number, engine: EngineBackend | null, botId: string = "default"): void {
+    this.db.prepare("UPDATE bindings SET engine = ?, updated_at = ? WHERE bot_id = ? AND chat_id = ?").run(engine, Date.now(), botId, chatId);
   }
 
-  clearBinding(chatId: number): void {
-    this.db.prepare("DELETE FROM bindings WHERE chat_id = ?").run(chatId);
+  clearBinding(chatId: number, botId: string = "default"): void {
+    this.db.prepare("DELETE FROM bindings WHERE bot_id = ? AND chat_id = ?").run(botId, chatId);
   }
 
   // ---- running tasks ----
-  insertTask(t: RunningTask): void {
+  insertTask(t: RunningTask, botId: string = "default"): void {
     this.db
       .prepare(
-        `INSERT INTO running_tasks (id, chat_id, project_path, session_id, prompt, status, engine, model, started_at, ended_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO running_tasks (id, bot_id, chat_id, project_path, session_id, prompt, status, engine, model, started_at, ended_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(t.id, t.chatId, t.projectPath, t.sessionId, t.prompt, t.status, t.engine ?? null, t.model ?? null, t.startedAt, t.endedAt);
+      .run(t.id, botId, t.chatId, t.projectPath, t.sessionId, t.prompt, t.status, t.engine ?? null, t.model ?? null, t.startedAt, t.endedAt);
   }
 
   updateTaskStatus(id: string, status: RunningTask["status"], endedAt: number | null): void {
     this.db.prepare("UPDATE running_tasks SET status = ?, ended_at = ? WHERE id = ?").run(status, endedAt, id);
   }
 
-  listTasks(chatId: number): RunningTask[] { return this.listTasksByProject(chatId, undefined); }
+  listTasks(chatId: number, botId: string = "default"): RunningTask[] { return this.listTasksByProject(chatId, undefined, botId); }
 
-  listTasksByProject(chatId: number, projectPath?: string): RunningTask[] {
+  listTasksByProject(chatId: number, projectPath?: string, botId: string = "default"): RunningTask[] {
     const [where, params] = projectPath
-      ? ["WHERE chat_id = ? AND project_path = ?", [chatId, projectPath]]
-      : ["WHERE chat_id = ?", [chatId]];
+      ? ["WHERE bot_id = ? AND chat_id = ? AND project_path = ?", [botId, chatId, projectPath]]
+      : ["WHERE bot_id = ? AND chat_id = ?", [botId, chatId]];
     const rows = this.db
       .prepare(`SELECT * FROM running_tasks ${where} ORDER BY started_at DESC LIMIT 20`)
       .all(...params) as Array<Record<string, unknown>>;
@@ -341,6 +456,7 @@ export class Store {
   private mapRunningTask(r: Record<string, unknown>): RunningTask {
     return {
       id: r.id as string,
+      botId: (r.bot_id as string | null) ?? "default",
       chatId: r.chat_id as number,
       projectPath: r.project_path as string,
       sessionId: (r.session_id as string | null) ?? null,
@@ -354,36 +470,20 @@ export class Store {
   }
 
   // ---- cron jobs ----
-  insertCron(c: CronJob): void {
+  insertCron(c: CronJob, botId: string = "default"): void {
     this.db
       .prepare(
-        `INSERT INTO cron_jobs (id, chat_id, project_path, schedule, prompt, claude_session_id, enabled, created_at, last_run_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO cron_jobs (id, bot_id, chat_id, project_path, schedule, prompt, claude_session_id, enabled, created_at, last_run_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(c.id, c.chatId, c.projectPath, c.schedule, c.prompt, c.claudeSessionId, c.enabled, c.createdAt, c.lastRunAt);
+      .run(c.id, botId, c.chatId, c.projectPath, c.schedule, c.prompt, c.claudeSessionId, c.enabled, c.createdAt, c.lastRunAt);
   }
 
-  listCron(chatId: number): CronJob[] {
-    const rows = this.db.prepare("SELECT * FROM cron_jobs WHERE chat_id = ? ORDER BY created_at DESC").all(chatId) as Record<string, unknown>[];
-    return rows.map((r) => ({
-      id: r.id as string,
-      chatId: r.chat_id as number,
-      projectPath: r.project_path as string,
-      schedule: r.schedule as string,
-      prompt: r.prompt as string,
-      claudeSessionId: (r.claude_session_id as string | null) ?? null,
-      enabled: r.enabled as number,
-      createdAt: r.created_at as number,
-      lastRunAt: (r.last_run_at as number | null) ?? null,
-    }));
-  }
-
-  /** Look up a single cron job by id (regardless of enabled state). */
-  getCron(id: string): CronJob | undefined {
-    const r = this.db.prepare("SELECT * FROM cron_jobs WHERE id = ?").get(id) as Record<string, unknown> | undefined;
-    if (!r) return undefined;
+  /** Map a raw cron_jobs row to a {@link CronJob}. */
+  private mapCron(r: Record<string, unknown>): CronJob {
     return {
       id: r.id as string,
+      botId: (r.bot_id as string | null) ?? "default",
       chatId: r.chat_id as number,
       projectPath: r.project_path as string,
       schedule: r.schedule as string,
@@ -395,8 +495,20 @@ export class Store {
     };
   }
 
-  deleteCron(chatId: number, id: string): boolean {
-    const res = this.db.prepare("DELETE FROM cron_jobs WHERE id = ? AND chat_id = ?").run(id, chatId);
+  listCron(chatId: number, botId: string = "default"): CronJob[] {
+    const rows = this.db.prepare("SELECT * FROM cron_jobs WHERE bot_id = ? AND chat_id = ? ORDER BY created_at DESC").all(botId, chatId) as Record<string, unknown>[];
+    return rows.map((r) => this.mapCron(r));
+  }
+
+  /** Look up a single cron job by id (regardless of enabled state). */
+  getCron(id: string): CronJob | undefined {
+    const r = this.db.prepare("SELECT * FROM cron_jobs WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+    if (!r) return undefined;
+    return this.mapCron(r);
+  }
+
+  deleteCron(chatId: number, id: string, botId: string = "default"): boolean {
+    const res = this.db.prepare("DELETE FROM cron_jobs WHERE id = ? AND bot_id = ? AND chat_id = ?").run(id, botId, chatId);
     return res.changes > 0;
   }
 
@@ -412,19 +524,11 @@ export class Store {
     this.db.prepare("UPDATE cron_jobs SET enabled = ? WHERE id = ?").run(enabled, id);
   }
 
-  listAllCron(): CronJob[] {
-    const rows = this.db.prepare("SELECT * FROM cron_jobs WHERE enabled = 1").all() as Record<string, unknown>[];
-    return rows.map((r) => ({
-      id: r.id as string,
-      chatId: r.chat_id as number,
-      projectPath: r.project_path as string,
-      schedule: r.schedule as string,
-      prompt: r.prompt as string,
-      claudeSessionId: (r.claude_session_id as string | null) ?? null,
-      enabled: r.enabled as number,
-      createdAt: r.created_at as number,
-      lastRunAt: (r.last_run_at as number | null) ?? null,
-    }));
+  listAllCron(botId?: string): CronJob[] {
+    const rows = (botId
+      ? this.db.prepare("SELECT * FROM cron_jobs WHERE enabled = 1 AND bot_id = ?").all(botId)
+      : this.db.prepare("SELECT * FROM cron_jobs WHERE enabled = 1").all()) as Record<string, unknown>[];
+    return rows.map((r) => this.mapCron(r));
   }
 
   close(): void {
@@ -463,6 +567,7 @@ export class Store {
   private mapQueued(r: Record<string, unknown>): QueuedTask {
     return {
       id: r.id as string,
+      botId: (r.bot_id as string | null) ?? "default",
       chatId: r.chat_id as number,
       projectPath: (r.project_path as string | null) ?? null,
       prompt: r.prompt as string,
@@ -474,47 +579,50 @@ export class Store {
     };
   }
 
-  enqueueTask(t: QueuedTask): void {
+  enqueueTask(t: QueuedTask, botId: string = "default"): void {
     this.db
       .prepare(
-        `INSERT INTO queued_tasks (id, chat_id, project_path, prompt, display_text, media, origin, cron_job_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO queued_tasks (id, bot_id, chat_id, project_path, prompt, display_text, media, origin, cron_job_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(t.id, t.chatId, t.projectPath, t.prompt, t.displayText, t.media, t.origin, t.cronJobId, t.createdAt);
+      .run(t.id, botId, t.chatId, t.projectPath, t.prompt, t.displayText, t.media, t.origin, t.cronJobId, t.createdAt);
   }
 
   /** FIFO pop the oldest queued task for a chat, or undefined if none. */
-  dequeueTask(chatId: number): QueuedTask | undefined {
+  dequeueTask(chatId: number, botId: string = "default"): QueuedTask | undefined {
     const row = this.db
-      .prepare("SELECT * FROM queued_tasks WHERE chat_id = ? ORDER BY created_at, rowid LIMIT 1")
-      .get(chatId) as Record<string, unknown> | undefined;
+      .prepare("SELECT * FROM queued_tasks WHERE bot_id = ? AND chat_id = ? ORDER BY created_at, rowid LIMIT 1")
+      .get(botId, chatId) as Record<string, unknown> | undefined;
     if (!row) return undefined;
     this.db.prepare("DELETE FROM queued_tasks WHERE id = ?").run(row.id);
     return this.mapQueued(row);
   }
 
-  queueLength(chatId: number): number {
-    const r = this.db.prepare("SELECT COUNT(*) AS n FROM queued_tasks WHERE chat_id = ?").get(chatId) as { n: number };
+  queueLength(chatId: number, botId: string = "default"): number {
+    const r = this.db.prepare("SELECT COUNT(*) AS n FROM queued_tasks WHERE bot_id = ? AND chat_id = ?").get(botId, chatId) as { n: number };
     return r.n;
   }
 
   /** Snapshot of queued tasks for a chat, oldest first (for /queue display). */
-  queuedTasks(chatId: number): QueuedTask[] {
+  queuedTasks(chatId: number, botId: string = "default"): QueuedTask[] {
     const rows = this.db
-      .prepare("SELECT * FROM queued_tasks WHERE chat_id = ? ORDER BY created_at, rowid")
-      .all(chatId) as Array<Record<string, unknown>>;
+      .prepare("SELECT * FROM queued_tasks WHERE bot_id = ? AND chat_id = ? ORDER BY created_at, rowid")
+      .all(botId, chatId) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapQueued(r));
   }
 
   /** Drop all queued tasks for a chat; returns how many were removed. */
-  dropQueue(chatId: number): number {
-    const res = this.db.prepare("DELETE FROM queued_tasks WHERE chat_id = ?").run(chatId);
+  dropQueue(chatId: number, botId: string = "default"): number {
+    const res = this.db.prepare("DELETE FROM queued_tasks WHERE bot_id = ? AND chat_id = ?").run(botId, chatId);
     return res.changes;
   }
 
-  /** All queued tasks across every chat (for startup recovery reporting). */
-  listAllQueued(): QueuedTask[] {
-    const rows = this.db.prepare("SELECT * FROM queued_tasks ORDER BY chat_id, created_at, rowid").all() as Array<Record<string, unknown>>;
+  /** All queued tasks across every chat (for startup recovery reporting).
+   *  Pass a botId to narrow to one bot's queue. */
+  listAllQueued(botId?: string): QueuedTask[] {
+    const rows = (botId
+      ? this.db.prepare("SELECT * FROM queued_tasks WHERE bot_id = ? ORDER BY chat_id, created_at, rowid").all(botId)
+      : this.db.prepare("SELECT * FROM queued_tasks ORDER BY bot_id, chat_id, created_at, rowid").all()) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapQueued(r));
   }
 
@@ -596,15 +704,16 @@ export class Store {
 
   // ---- audit log ----
 
-  insertAudit(log: AuditLog): void {
+  insertAudit(log: AuditLog, botId: string = "default"): void {
     this.db
       .prepare(
         `INSERT INTO audit_logs
-           (id, chat_id, session_id, prompt, tools, status, cost_usd, duration_ms, input_tokens, output_tokens, context_usage_pct, engine, model, started_at, ended_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, bot_id, chat_id, session_id, prompt, tools, status, cost_usd, duration_ms, input_tokens, output_tokens, context_usage_pct, engine, model, started_at, ended_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         log.id,
+        botId,
         log.chatId,
         log.sessionId,
         log.prompt,
@@ -623,22 +732,22 @@ export class Store {
   }
 
   /** Total spend (USD) for a chat since `sinceTs` (e.g. start of day). */
-  sumCostSince(chatId: number, sinceTs: number): number {
+  sumCostSince(chatId: number, sinceTs: number, botId: string = "default"): number {
     const r = this.db
       .prepare(
-        "SELECT COALESCE(SUM(cost_usd), 0) AS s FROM audit_logs WHERE chat_id = ? AND started_at >= ? AND cost_usd IS NOT NULL",
+        "SELECT COALESCE(SUM(cost_usd), 0) AS s FROM audit_logs WHERE bot_id = ? AND chat_id = ? AND started_at >= ? AND cost_usd IS NOT NULL",
       )
-      .get(chatId, sinceTs) as { s: number };
+      .get(botId, chatId, sinceTs) as { s: number };
     return r.s;
   }
 
   /** Total tokens (input + output) for a chat since `sinceTs`. */
-  sumTokensSince(chatId: number, sinceTs: number): number {
+  sumTokensSince(chatId: number, sinceTs: number, botId: string = "default"): number {
     const r = this.db
       .prepare(
-        "SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS s FROM audit_logs WHERE chat_id = ? AND started_at >= ? AND input_tokens IS NOT NULL",
+        "SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS s FROM audit_logs WHERE bot_id = ? AND chat_id = ? AND started_at >= ? AND input_tokens IS NOT NULL",
       )
-      .get(chatId, sinceTs) as { s: number };
+      .get(botId, chatId, sinceTs) as { s: number };
     return r.s;
   }
 
@@ -663,10 +772,10 @@ export class Store {
     };
   }
 
-  listAudit(chatId: number, limit = 20): AuditLog[] {
+  listAudit(chatId: number, limit = 20, botId: string = "default"): AuditLog[] {
     const rows = this.db
-      .prepare("SELECT * FROM audit_logs WHERE chat_id = ? ORDER BY started_at DESC LIMIT ?")
-      .all(chatId, limit) as Record<string, unknown>[];
+      .prepare("SELECT * FROM audit_logs WHERE bot_id = ? AND chat_id = ? ORDER BY started_at DESC LIMIT ?")
+      .all(botId, chatId, limit) as Record<string, unknown>[];
     return rows.map((r) => this.mapAudit(r));
   }
 
@@ -702,11 +811,16 @@ export class Store {
 
   // ---- Admin Queries ----
 
-  listAllBindings(): Binding[] {
-    const rows = this.db
-      .prepare("SELECT chat_id, project_path, session_id, approval_mode, model, engine, created_at, updated_at FROM bindings ORDER BY updated_at DESC")
-      .all() as Array<{ chat_id: number; project_path: string; session_id: string | null; approval_mode: string | null; model: string | null; engine: string | null; created_at: number; updated_at: number }>;
+  listAllBindings(botId?: string): Binding[] {
+    const rows = (botId
+      ? this.db
+          .prepare("SELECT bot_id, chat_id, project_path, session_id, approval_mode, model, engine, created_at, updated_at FROM bindings WHERE bot_id = ? ORDER BY updated_at DESC")
+          .all(botId)
+      : this.db
+          .prepare("SELECT bot_id, chat_id, project_path, session_id, approval_mode, model, engine, created_at, updated_at FROM bindings ORDER BY updated_at DESC")
+          .all()) as Array<{ bot_id: string; chat_id: number; project_path: string; session_id: string | null; approval_mode: string | null; model: string | null; engine: string | null; created_at: number; updated_at: number }>;
     return rows.map((r) => ({
+      botId: r.bot_id,
       chatId: r.chat_id,
       projectPath: r.project_path,
       sessionId: r.session_id,

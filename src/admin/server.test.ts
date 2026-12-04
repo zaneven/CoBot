@@ -11,6 +11,7 @@ import type { Config } from "../config.js";
 function makeConfig(port: number): Config {
   return {
     telegramToken: "dummy",
+    telegramBots: [{ id: "default", token: "dummy", allowedUsers: new Set([123]) }],
     allowedUsers: new Set([123]),
     backend: "claude",
     claude: {

@@ -1,6 +1,6 @@
 import type { Context } from "grammy";
 import type { Agent } from "node:https";
-import type { Config } from "../config.js";
+import type { Config, TelegramBotConfig } from "../config.js";
 import type { Store } from "../store/db.js";
 import type { Registry } from "../registry/registry.js";
 import type { MediaAttachment, ImageMime } from "../claude/types.js";
@@ -41,7 +41,14 @@ const IMAGE_MIME: Record<string, ImageMime> = {
  * submit it as a prompt (with the caption as the text). Goes through the same
  * queue/non-blocking path as text, so /stop and /queue keep working.
  */
-export async function handlePhoto(ctx: Context, config: Config, store: Store, registry: Registry, agent?: Agent): Promise<void> {
+export async function handlePhoto(
+  ctx: Context,
+  config: Config,
+  botConfig: TelegramBotConfig,
+  store: Store,
+  registry: Registry,
+  agent?: Agent,
+): Promise<void> {
   const chatId = ctx.chat?.id;
   const photo = ctx.message?.photo;
   if (!chatId || !photo?.length) return;
@@ -54,7 +61,7 @@ export async function handlePhoto(ctx: Context, config: Config, store: Store, re
   try {
     const { file_path } = await ctx.api.getFile(fileId);
     if (!file_path) throw new Error("getFile returned no file_path");
-    const data = await downloadBuffer(`${FILE_DOWNLOAD_BASE}${config.telegramToken}/${file_path}`, agent);
+    const data = await downloadBuffer(`${FILE_DOWNLOAD_BASE}${botConfig.token}/${file_path}`, agent);
     const text = caption || "Look at this image and tell me about it.";
     submitInteractive({
       api: ctx.api,
@@ -78,6 +85,7 @@ export async function handlePhoto(ctx: Context, config: Config, store: Store, re
 export async function handleDocument(
   ctx: Context,
   config: Config,
+  botConfig: TelegramBotConfig,
   store: Store,
   registry: Registry,
   agent?: Agent,
@@ -98,7 +106,7 @@ export async function handleDocument(
   try {
     const { file_path } = await ctx.api.getFile(doc.file_id);
     if (!file_path) throw new Error("getFile returned no file_path");
-    const data = await downloadBuffer(`${FILE_DOWNLOAD_BASE}${config.telegramToken}/${file_path}`, agent);
+    const data = await downloadBuffer(`${FILE_DOWNLOAD_BASE}${botConfig.token}/${file_path}`, agent);
     const caption = ctx.message?.caption?.trim() ?? "";
     const intro = `📄 ${fileName}${caption ? ` — ${caption}` : ""}`;
 

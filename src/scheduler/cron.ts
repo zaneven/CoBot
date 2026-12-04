@@ -25,13 +25,16 @@ export class CronManager {
     private config: Config,
     private registry: Registry,
     private api: Api,
+    /** Bot identity this manager schedules for. Only jobs with this bot_id are
+     *  loaded, and every fire sends through this manager's own `api`. */
+    private botId: string = registry.botId,
   ) {}
 
   /** Re-schedule all enabled jobs from the store (call at startup). */
   startAll(): void {
-    const jobs = this.store.listAllCron();
+    const jobs = this.store.listAllCron(this.botId);
     for (const job of jobs) this.scheduleJob(job);
-    logger.info({ count: this.tasks.size }, "cron jobs scheduled");
+    logger.info({ botId: this.botId, count: this.tasks.size }, "cron jobs scheduled");
   }
 
   validate(schedule: string): boolean {
@@ -41,6 +44,7 @@ export class CronManager {
   add(chatId: number, projectPath: string, schedule: string, prompt: string): CronJob {
     const job: CronJob = {
       id: randomUUID(),
+      botId: this.botId,
       chatId,
       projectPath,
       schedule,
@@ -50,13 +54,13 @@ export class CronManager {
       createdAt: Date.now(),
       lastRunAt: null,
     };
-    this.store.insertCron(job);
+    this.store.insertCron(job, this.botId);
     this.scheduleJob(job);
     return job;
   }
 
   list(chatId: number): CronJob[] {
-    return this.store.listCron(chatId);
+    return this.store.listCron(chatId, this.botId);
   }
 
   remove(chatId: number, id: string): boolean {
@@ -65,7 +69,7 @@ export class CronManager {
       t.stop();
       this.tasks.delete(id);
     }
-    return this.store.deleteCron(chatId, id);
+    return this.store.deleteCron(chatId, id, this.botId);
   }
 
   /** Stop a running cron job without deleting it from the store. */

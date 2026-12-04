@@ -68,11 +68,21 @@ export interface Dequeued {
  */
 export class Registry {
   private active = new Map<number, ActiveRun>();
+  /** Bot identity this registry serves. One Registry instance per bot; the
+   *  in-memory maps stay keyed by numeric chatId because no two bots share a
+   *  registry. Every store call is scoped by this id. */
+  readonly botId: string;
+  /** Per-bot fallbacks from `telegram.bots[]`: applied only when the chat has
+   *  no explicit binding override. */
+  readonly defaults: { projectPath?: string; engine?: string; model?: string };
 
   constructor(
     private store: Store,
-    private opts: { mediaDir?: string } = {},
-  ) {}
+    private opts: { mediaDir?: string; botId?: string; defaults?: Registry["defaults"] } = {},
+  ) {
+    this.botId = opts.botId ?? "default";
+    this.defaults = opts.defaults ?? {};
+  }
 
   isActive(chatId: number): boolean {
     return this.active.has(chatId);
@@ -109,7 +119,7 @@ export class Registry {
       startedAt: run.startedAt,
       endedAt: null,
     };
-    this.store.insertTask(task);
+    this.store.insertTask(task, this.botId);
     this.active.set(chatId, run);
     return run;
   }
@@ -117,7 +127,7 @@ export class Registry {
   setSessionId(chatId: number, sessionId: string): void {
     const run = this.active.get(chatId);
     if (run) run.sessionId = sessionId;
-    this.store.setSessionId(chatId, sessionId);
+    this.store.setSessionId(chatId, sessionId, this.botId);
   }
 
   finish(chatId: number, status: RunningTask["status"]): void {
@@ -227,14 +237,14 @@ export class Registry {
       origin: item.origin ?? "interactive",
       cronJobId: item.cronJobId ?? null,
       createdAt: Date.now(),
-    });
-    return this.store.queueLength(chatId);
+    }, this.botId);
+    return this.store.queueLength(chatId, this.botId);
   }
 
   /** Remove and return the head of the queue, or undefined if empty. Reads
    *  media buffers back from disk, then cleans up the temp files. */
   dequeue(chatId: number): Dequeued | undefined {
-    const task = this.store.dequeueTask(chatId);
+    const task = this.store.dequeueTask(chatId, this.botId);
     if (!task) return undefined;
     const media = loadMedia(task.media, this.opts.mediaDir ?? "");
     if (task.media) removeMediaDir(task.id, this.opts.mediaDir ?? "");
@@ -249,17 +259,17 @@ export class Registry {
   }
 
   queueLength(chatId: number): number {
-    return this.store.queueLength(chatId);
+    return this.store.queueLength(chatId, this.botId);
   }
 
   /** Drop the entire queue; returns how many items were removed. */
   dropQueue(chatId: number): number {
-    return this.store.dropQueue(chatId);
+    return this.store.dropQueue(chatId, this.botId);
   }
 
   /** Snapshot of queued items (for /queue display). Does not mutate. */
   queuedItems(chatId: number): { displayText: string }[] {
-    return this.store.queuedTasks(chatId).map((t) => ({ displayText: t.displayText }));
+    return this.store.queuedTasks(chatId, this.botId).map((t) => ({ displayText: t.displayText }));
   }
 
   // ---- auto mode (in-memory, resets on restart) ----

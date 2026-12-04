@@ -38,7 +38,26 @@ export class AdminServer {
     private registry: Registry,
     private cronManager?: CronManager,
     private configPath = resolve(process.cwd(), "config.yaml"),
-  ) {}
+    /** Every bot this process serves (M1: admin shows the bot dimension; finer
+     *  per-bot UI comes later). Pass this only when it differs from `registry`;
+     *  left unset, the server behaves as the single-bot case. */
+    registries?: Registry[],
+    /** One CronManager per bot, aligned by index with `registries`. */
+    cronManagers?: CronManager[],
+  ) {
+    this.registries = registries && registries.length > 0 ? registries : [registry];
+    this.cronManagers = cronManagers && cronManagers.length > 0 ? cronManagers : cronManager ? [cronManager] : [];
+  }
+
+  private registries: Registry[];
+  private cronManagers: CronManager[];
+
+  /** Resolve the cron manager that owns a bot (undefined bot id = first/legacy). */
+  private managerFor(botId?: string): CronManager | undefined {
+    if (!botId) return undefined;
+    const idx = this.registries.findIndex((r) => r.botId === botId);
+    return idx >= 0 ? this.cronManagers[idx] : undefined;
+  }
 
   private sseTokens = new Map<string, number>();
   private rateLimits = new Map<string, { count: number; resetAt: number; failedAttempts: number; bannedUntil: number }>();
@@ -303,7 +322,7 @@ export class AdminServer {
 
     // 1. System Status
     if (pathname === "/admin/api/status" && req.method === "GET") {
-      const activeRuns = this.registry.activeRuns();
+      const activeRuns = this.registries.flatMap((r) => r.activeRuns());
       return json({
         status: "ok",
         uptimeSeconds: Math.floor((Date.now() - this.startTime) / 1000),
@@ -311,6 +330,7 @@ export class AdminServer {
         nodeVersion: process.version,
         proxyEnv: process.env.HTTP_PROXY || process.env.HTTPS_PROXY || "http://127.0.0.1:10808",
         activeTaskCount: activeRuns.length,
+        bots: this.registries.map((r) => r.botId),
         memoryUsage: process.memoryUsage(),
         config: {
           permissionMode: this.config.claude.permissionMode,
@@ -332,18 +352,21 @@ export class AdminServer {
 
     // 3. Running & Queued Tasks
     if (pathname === "/admin/api/tasks" && req.method === "GET") {
-      const activeRuns = this.registry.activeRuns().map((r) => ({
-        taskId: r.taskId,
-        chatId: r.chatId,
-        projectPath: r.projectPath,
-        startedAt: r.startedAt,
-        sessionId: r.sessionId || null,
-        displayText: r.displayText,
-        engine: r.engine || null,
-        model: r.model || null,
-        queueLength: this.registry.queueLength(r.chatId),
-        narration: this.registry.liveNarration(r.taskId),
-      }));
+      const activeRuns = this.registries.flatMap((reg) =>
+        reg.activeRuns().map((r) => ({
+          taskId: r.taskId,
+          botId: reg.botId,
+          chatId: r.chatId,
+          projectPath: r.projectPath,
+          startedAt: r.startedAt,
+          sessionId: r.sessionId || null,
+          displayText: r.displayText,
+          engine: r.engine || null,
+          model: r.model || null,
+          queueLength: reg.queueLength(r.chatId),
+          narration: reg.liveNarration(r.taskId),
+        })),
+      );
       return json({ activeTasks: activeRuns });
     }
 
@@ -351,19 +374,22 @@ export class AdminServer {
     if (pathname === "/admin/api/tasks/live-trace" && req.method === "GET") {
       const id = url.searchParams.get("id");
       if (!id) return json({ error: "missing id" }, 400);
-      const trace = this.registry.getLiveTrace(id);
+      const trace = this.registries.map((r) => r.getLiveTrace(id)).find(Boolean);
       if (!trace) return json({ error: "no live trace for this task (it may have finished or run on an older process)" }, 404);
       return json(trace);
     }
 
     // 4. Abort Running Task
     if (pathname === "/admin/api/tasks/abort" && req.method === "POST") {
-      const body = await this.readJsonBody<{ taskId?: string; chatId?: number }>(req);
+      const body = await this.readJsonBody<{ taskId?: string; chatId?: number; botId?: string }>(req);
+      const targets = body.botId ? this.registries.filter((r) => r.botId === body.botId) : this.registries;
       let stopped = false;
-      if (body.taskId) {
-        stopped = this.registry.stopByTaskId(body.taskId);
-      } else if (body.chatId) {
-        stopped = this.registry.stop(body.chatId);
+      for (const reg of targets) {
+        if (body.taskId) {
+          stopped = reg.stopByTaskId(body.taskId) || stopped;
+        } else if (body.chatId) {
+          stopped = reg.stop(body.chatId) || stopped;
+        }
       }
       return json({ success: stopped, message: stopped ? "Task aborted" : "Task not found or already finished" });
     }
@@ -378,18 +404,20 @@ export class AdminServer {
 
     // 6. Cron Jobs List & Operations
     if (pathname === "/admin/api/cron" && req.method === "GET") {
-      const crons = this.store.listAllCron();
+      const botId = url.searchParams.get("botId") ?? undefined;
+      const crons = this.store.listAllCron(botId);
       return json({ cronJobs: crons });
     }
 
     if (pathname === "/admin/api/cron/toggle" && req.method === "POST") {
-      const body = await this.readJsonBody<{ id: string; enabled: boolean }>(req);
+      const body = await this.readJsonBody<{ id: string; enabled: boolean; botId?: string }>(req);
       if (!body.id) return json({ error: "Missing cron id" }, 400);
-      if (this.cronManager) {
+      const manager = this.managerFor(body.botId) ?? this.cronManagers[0];
+      if (manager) {
         if (body.enabled) {
-          this.cronManager.enable(body.id);
+          manager.enable(body.id);
         } else {
-          this.cronManager.disable(body.id);
+          manager.disable(body.id);
         }
       } else {
         this.store.setCronEnabled(body.id, body.enabled ? 1 : 0);
@@ -398,13 +426,14 @@ export class AdminServer {
     }
 
     if (pathname === "/admin/api/cron/delete" && req.method === "POST") {
-      const body = await this.readJsonBody<{ id: string; chatId: number }>(req);
+      const body = await this.readJsonBody<{ id: string; chatId: number; botId?: string }>(req);
       if (!body.id || !body.chatId) return json({ error: "Missing id or chatId" }, 400);
       let deleted = false;
-      if (this.cronManager) {
-        deleted = this.cronManager.remove(body.chatId, body.id);
+      const manager = this.managerFor(body.botId) ?? this.cronManagers[0];
+      if (manager) {
+        deleted = manager.remove(body.chatId, body.id);
       } else {
-        deleted = this.store.deleteCron(body.chatId, body.id);
+        deleted = this.store.deleteCron(body.chatId, body.id, body.botId);
       }
       return json({ success: deleted });
     }
@@ -414,6 +443,7 @@ export class AdminServer {
       const bindings = this.store.listAllBindings();
       return json({
         bindings,
+        bots: this.registries.map((r) => r.botId),
         projects: this.config.projects,
         devRoots: this.config.devRoots,
         devProjects: listDevProjects(this.config),

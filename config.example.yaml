@@ -13,11 +13,27 @@ projects:
 
 # Streaming display & bot authorization options.
 telegram:
-  botToken: "" # Telegram Bot Token (e.g. 123456789:ABCDefgh...)
+  botToken: "" # Telegram Bot Token (e.g. 123456789:ABCDefgh...) — ignored when `bots` is set
   allowedUsers: [12345678] # Whitelisted Telegram User IDs allowed to control the bot
   maxEditChars: 3500 # chars before appending a new chunk message
   pollTimeout: 30 # long-poll timeout (seconds)
   flushMs: 900 # ms between streamed edits
+  # Multi-bot (optional). Each entry runs its own Telegram bot inside this one
+  # process, with its own chats, cron jobs and (optionally) its own defaults.
+  # Leave this block out to keep the single-bot behaviour above.
+  # - id defaults to bot1/bot2…; allowedUsers defaults to the list at the top.
+  # - Two entries may NOT share a token (startup refuses it; the error shows
+  #   only a sha256 fingerprint, never the token).
+  # bots:
+  #   - id: main
+  #     token: "123456789:ABCDefgh..."
+  #     allowedUsers: [12345678]
+  #   - id: dsh
+  #     token: "987654321:ZYXwvuts..."
+  #     allowedUsers: [12345678]
+  #     defaultProject: ~/Develop/CoBot
+  #     engine: dsh
+  #     model: od/deepseek-v4.1-flash
 
 # Interactive tool-call approval. Override per-chat at runtime with /approve.
 # env: COBOT_APPROVAL_MODE, COBOT_APPROVAL_TIMEOUT_MS, COBOT_APPROVAL_TIMEOUT_ACTION,
