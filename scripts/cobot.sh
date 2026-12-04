@@ -39,6 +39,21 @@ mkdir -p "${ROOT_DIR}/data"
 
 cd "${ROOT_DIR}"
 
+# ── Test-process fence ──────────────────────────────────────────────────────
+# The test suite exercises `handleBot()`, which spawns this script for real when
+# no fake is injected. A `restart` case would therefore STOP the developer's
+# live CoBot. Node's own test runner marks every test process with
+# NODE_TEST_CONTEXT, so refuse lifecycle actions from there. Read-only commands
+# (`status`) stay available so tests can still observe the runner.
+if [ -n "${NODE_TEST_CONTEXT:-}" ]; then
+  case "${1:-}" in
+    stop|restart|start|install|--run)
+      echo "cobot.sh: refusing '${1}' from a Node test process (NODE_TEST_CONTEXT=${NODE_TEST_CONTEXT})." >&2
+      exit 1
+      ;;
+  esac
+fi
+
 # ── Proxy Detection ──────────────────────────────────────────────────────────
 detect_proxy() {
   if [ -n "${COBOT_PROXY:-}" ]; then
@@ -256,6 +271,18 @@ load_agent() {
 }
 
 # ── Process Helpers ──────────────────────────────────────────────────────────
+
+# Emit a WARN line in the same shape as pino's console output
+# (`[HH:MM:SS] WARN: ...`). launchd redirects `__run`'s stdout to bot.log, so the
+# echo lands there; an explicit append makes that guarantee hold even for a
+# launchd config without redirection, so a guard that declines is never silent.
+log_warn() {
+  local line
+  line="[$(date '+%H:%M:%S')] WARN: $*"
+  echo "${line}"
+  echo "${line}" >> "${LOG_FILE}" 2>/dev/null || true
+}
+
 get_running_pids() {
   # macOS `pgrep -f` can silently return NOTHING for CoBot's node/tsx tree (it
   # can't always read argv for detached/launchd-reparented processes) even while
@@ -268,6 +295,93 @@ get_running_pids() {
     fi
     ps aux 2>/dev/null | grep -E "(tsx|node).*src/index\.ts" | grep -v grep | awk '{print $2}' || true
   } | tr -s '[:space:]' '\n' | grep -E '^[0-9]+$' | sort -n -u
+}
+
+is_cobot_cmd() {
+  # True when PID is alive AND its command line is a CoBot entry point. Guards
+  # against PID reuse: a stale PID file must not make us treat an unrelated
+  # process as "the bot is already running".
+  local pid="$1"
+  [ -n "${pid}" ] || return 1
+  kill -0 "${pid}" 2>/dev/null || return 1
+  ps -o command= -p "${pid}" 2>/dev/null | grep -Eq '(tsx|node|npm).*src/index\.ts'
+}
+
+self_and_ancestors() {
+  # `$$` plus every ancestor PID. Called from the launchd-spawned `__run`
+  # shell, so this is exactly the tree we must NOT mistake for a rival instance.
+  local pid="$$" ppid
+  while [ -n "${pid}" ] && [ "${pid}" != "0" ] && [ "${pid}" != "1" ]; do
+    echo "${pid}"
+    ppid=$(ps -o ppid= -p "${pid}" 2>/dev/null | tr -d ' ')
+    [ -z "${ppid}" ] && break
+    pid="${ppid}"
+  done
+}
+
+# CoBot processes that belong to a DIFFERENT chain than this one. Used by
+# `__run`'s single-instance guard: when launchd (re)starts the agent, any other
+# live src/index.ts poller is a leftover whose long-poll would fight ours for
+# Telegram's single getUpdates slot (409 Conflict). Emits one PID per rival
+# CHAIN (the chain root), so a single npm → tsx → node tree counts as one
+# instance, not three. The PID file's target is included when it points at a
+# live CoBot process, matching the documented guard.
+other_cobot_pids() {
+  local self_tree pid recorded
+  self_tree=" $(self_and_ancestors | tr '\n' ' ') "
+  {
+    for pid in $(get_cobot_chain_roots); do
+      case "${self_tree}" in
+        *" ${pid} "*) continue ;;
+      esac
+      echo "${pid}"
+    done
+    recorded=$(cat "${PID_FILE}" 2>/dev/null || true)
+    if is_cobot_cmd "${recorded}"; then
+      case "${self_tree}" in
+        *" ${recorded} "*) ;;
+        *) chain_root_of "${recorded}" ;;
+      esac
+    fi
+  } | sort -n -u
+}
+
+# Chain roots: PIDs whose parent is not itself a CoBot process. `npm exec` /
+# `tsx` / node form ONE chain (each is the parent of the next), so counting
+# chain roots counts instances — not the 3 PIDs a single launch produces.
+get_cobot_chain_roots() {
+  local pids pid ppid set
+  pids=$(get_running_pids)
+  [ -n "${pids}" ] || return 0
+  set=" $(echo ${pids}) "
+  for pid in ${pids}; do
+    ppid=$(ps -o ppid= -p "${pid}" 2>/dev/null | tr -d ' ')
+    case "${set}" in
+      *" ${ppid} "*) ;;      # parent is another CoBot process → not a root
+      *) echo "${pid}" ;;
+    esac
+  done | sort -n -u
+}
+
+# Walk a PID up its CoBot ancestry and return the chain root, so a status line
+# that found a child (tsx/node) or the port owner reports the instance root.
+# No-op for a PID that is not a CoBot process at all.
+chain_root_of() {
+  local pid="$1" ppid set
+  set=" $(get_running_pids | tr '\n' ' ') "
+  case "${set}" in
+    *" ${pid} "*) ;;
+    *) echo "${pid}"; return 0 ;;
+  esac
+  while :; do
+    ppid=$(ps -o ppid= -p "${pid}" 2>/dev/null | tr -d ' ')
+    [ -z "${ppid}" ] && break
+    case "${set}" in
+      *" ${ppid} "*) pid="${ppid}" ;;
+      *) break ;;
+    esac
+  done
+  echo "${pid}"
 }
 
 # Best-effort SIGKILL of every CoBot process, retrying until none remain (or a
@@ -452,10 +566,13 @@ cmd_stop() {
   sleep 2
   kill_all_cobot
 
-  # Clean stale SQLite task locks if database exists
+  # Clean stale SQLite task locks if database exists. ended_at is stamped too:
+  # the old UPDATE left status='aborted' with NULL ended_at, so those rows read
+  # as "still running" in the admin UI and poisoned interval/overlap queries.
+  # COALESCE keeps any end a task already recorded (a real finish, or a sweep).
   if [ -f "${DB_FILE}" ] && command -v sqlite3 >/dev/null 2>&1; then
     echo "[+] Cleaning lingering SQLite running_tasks state..."
-    sqlite3 "${DB_FILE}" "UPDATE running_tasks SET status='aborted' WHERE status='running';" 2>/dev/null || true
+    sqlite3 "${DB_FILE}" "UPDATE running_tasks SET status='aborted', ended_at=COALESCE(ended_at, started_at) WHERE status='running';" 2>/dev/null || true
   fi
 
   echo "[+] CoBot stopped successfully."
@@ -474,18 +591,12 @@ cmd_start() {
     npm rebuild better-sqlite3
   fi
 
-  # Decide tsx launch mode. COBOT_WATCH=1 → hot-reload (tsx watch), so a Telegram
-  # /restart keeps the dev experience. The flag is exported so the spawned bot
-  # (and any future restart) inherits it.
-  if [ "${COBOT_WATCH:-}" = "1" ] || [ "${COBOT_WATCH:-}" = "true" ] || [ "${COBOT_WATCH:-}" = "yes" ]; then
-    TSX_CMD="npx tsx watch"
-  else
-    TSX_CMD="npx tsx"
-  fi
-  export COBOT_WATCH="${COBOT_WATCH:-0}"
+  # Log the launch mode the launchd agent will run. The agent's `__run` always
+  # execs `tsx watch` (see cmd_run), so this must say so — it used to derive a
+  # "plain tsx" string from COBOT_WATCH that __run then ignored anyway.
+  echo "[+] Launch mode: tsx watch (foreground under launchd agent)"
 
-  if [ -n "${PROXY_URL}" ]; then
-    echo "[+] Proxy detected & enabled: ${PROXY_URL}"
+  if [ -n "${PROXY_URL}" ]; then    echo "[+] Proxy detected & enabled: ${PROXY_URL}"
   else
     # No shell-level reachability probe here. The bot itself probes
     # api.telegram.org at startup (src/util/proxy.ts) and logs the real
@@ -498,8 +609,6 @@ cmd_start() {
     echo "[+] No proxy configured (direct connection). Telegram reachability is probed at startup — see the log preview below."
     echo "    If Telegram is blocked on this network, set COBOT_PROXY in .env (e.g. http://127.0.0.1:7890)."
   fi
-
-  echo "[+] Launch mode: ${TSX_CMD}"
 
   # Preferred path: hand the bot to launchd in the Aqua session. See the
   # "launchd (Aqua session)" block near the top for why the session matters.
@@ -521,11 +630,17 @@ cmd_start() {
       tail -n 15 "${LOG_FILE}" || true
       echo "------------------------------------------"
 
-      local agent_pid
-      agent_pid=$(agent_pid_of)
-      if [ -n "${agent_pid}" ]; then
-        echo "${agent_pid}" > "${PID_FILE}"
-        echo "[+] CoBot is running and ready (PID: ${agent_pid}, ${GUI_DOMAIN}/${AGENT_LABEL})."
+      # Record the ROOT of the CoBot chain, not launchd's pid. `__run` execs into
+      # `tsx watch`, so the tracked pid is the bot itself; `agent_pid_of` returns
+      # launchd's pid field, which is the same process after the exec. Still,
+      # prefer the process that actually runs src/index.ts so a stale/wrapped pid
+      # can never be what `status` trusts.
+      local chain_pid
+      chain_pid=$(get_cobot_chain_roots | head -n 1)
+      [ -n "${chain_pid}" ] || chain_pid=$(agent_pid_of)
+      if [ -n "${chain_pid}" ]; then
+        echo "${chain_pid}" > "${PID_FILE}"
+        echo "[+] CoBot is running and ready (PID: ${chain_pid}, ${GUI_DOMAIN}/${AGENT_LABEL})."
         echo "[+] Admin: $(get_admin_url)"
         return 0
       fi
@@ -545,7 +660,8 @@ cmd_start() {
   echo "    to the bot if this shell is an SSH/Background session."
   kill_all_cobot || true
   echo "[+] Launching CoBot in background..."
-  nohup ${TSX_CMD} src/index.ts > "${LOG_FILE}" 2>&1 &
+  # Same command `__run` execs, so the fallback produces the same single chain.
+  nohup npx tsx watch src/index.ts > "${LOG_FILE}" 2>&1 &
   local new_pid=$!
 
   echo "${new_pid}" > "${PID_FILE}"
@@ -571,9 +687,52 @@ cmd_start() {
 
 # Internal foreground entry point — the command the launchd agent's
 # ProgramArguments invoke. Not part of the public CLI.
+#
+# Contract: ONE launch = exactly ONE process chain, always with hot reload:
+#
+#   bash __run ──exec──▶ npm exec tsx watch src/index.ts
+#                            └── node .bin/tsx watch
+#                                  └── node (the bot, src/index.ts)
+#
+# `exec` REPLACES this shell. Without it, __run would be a long-lived bash
+# parent, and the npm/tsx/node chain underneath it becomes a second, orphaned
+# chain the moment launchd signals the job (ppid 1, still long-polling) — the
+# exact two-chain state that 409-Conflicts the replacement instance. With exec
+# there is no bash shim and no second `npm exec`: launchd's PID *is* the chain
+# root. (The single long-poll slot is Telegram's; the whole chain is one poller,
+# because only the innermost node process calls getUpdates.)
 cmd_run() {
   cd "${ROOT_DIR}"
   export_proxy_env
+
+  # Single-instance guard. launchd (RunAtLoad / kickstart -k / KeepAlive) can
+  # bring __run up while an earlier chain is still alive. Two getUpdates pollers
+  # on the same token is a hard 409 Conflict loop. Declining here is a SUCCESS
+  # for launchd (exit 0) — a running instance is exactly the desired end state,
+  # and a non-zero exit would invite KeepAlive to respawn us in a tight loop.
+  # Our own ancestors are excluded via PID: everything under this chain is us.
+  #
+  # `kickstart -k` SIGKILLs the old job and starts us immediately, so for a few
+  # hundred ms the old chain can still be visible. Exiting on that would leave
+  # launchd supervising NOTHING, so a detected rival gets a bounded grace window
+  # to disappear. Nothing is signalled here — this waits, read-only.
+  local rivals="" waited=0
+  while [ "${waited}" -lt 6 ]; do
+    rivals=$(other_cobot_pids || true)
+    [ -z "${rivals}" ] && break
+    sleep 0.5
+    waited=$((waited + 1))
+  done
+  if [ -n "${rivals}" ]; then
+    local rival_count
+    rival_count=$(echo "${rivals}" | wc -l | tr -d ' ')
+    log_warn "another CoBot instance is already running (PID(s): $(echo ${rivals})); not starting a second one."
+    log_warn "If these are leftovers, stop them with 'cobot stop' (then 'cobot start')."
+    if [ "${rival_count}" -gt 1 ]; then
+      log_warn "detected ${rival_count} rival process chains — a previous start left duplicates behind."
+    fi
+    exit 0
+  fi
 
   # Stamp (and shout about) the launchd session we actually landed in. This one
   # fact is what explains "the bot can't push any more": if it says Background,
@@ -589,10 +748,10 @@ cmd_run() {
     echo "    Fix: run 'cobot stop && cobot start' from a local GUI terminal."
   fi
 
-  if [ "${COBOT_WATCH:-}" = "1" ] || [ "${COBOT_WATCH:-}" = "true" ] || [ "${COBOT_WATCH:-}" = "yes" ]; then
-    exec npx tsx watch src/index.ts
-  fi
-  exec npx tsx src/index.ts
+  # Always watch: this is the one launch shape start/restart/status agree on.
+  # (Previously COBOT_WATCH=0 produced `npx tsx` here, while a /restart carried
+  # a different COBOT_WATCH — two launches, two chain shapes, 409 Conflict.)
+  exec npx tsx watch src/index.ts
 }
 
 cmd_restart() {
@@ -606,19 +765,63 @@ cmd_status() {
   echo " CoBot Status"
   echo "=========================================="
 
-  local pids
-  pids=$(get_running_pids)
+  # Running detection is PID-file / port-owner first, NOT "count pgrep hits".
+  # A single launch produces npm → tsx → node (three PIDs), and a watchdog
+  # grandchild shows up in the match set too, so pgrep counts were a poor
+  # liveness signal. The PID file (written by `start` from launchd's own pid) and
+  # the admin port's owner both identify the instance unambiguously.
+  local chains roots recorded recorded_alive="" port_owner chain_pid admin_url admin_port
+  roots=$(get_cobot_chain_roots)
+  chains=$(echo ${roots} | wc -w | tr -d ' ')
+  recorded=$(cat "${PID_FILE}" 2>/dev/null || true)
+  if is_cobot_cmd "${recorded}"; then
+    recorded_alive="${recorded}"
+  fi
+  # Ask get_admin_url for the port actually in effect (log → env → config.yaml),
+  # so an admin port configured away from 8085 is still matched to its owner.
+  admin_url=$(get_admin_url)
+  admin_port=$(echo "${admin_url}" | sed -n 's#.*:\([0-9][0-9]*\)$#\1#p')
+  port_owner=$(lsof -nP -iTCP:"${admin_port:-8085}" -sTCP:LISTEN -t 2>/dev/null | head -n 1 || true)
 
-  if [ -n "${pids}" ]; then
-    echo "[Status]: RUNNING (PID: ${pids})"
+  if [ -n "${recorded_alive}" ]; then
+    chain_pid=$(chain_root_of "${recorded_alive}")
+    echo "[Status]: RUNNING (PID: ${chain_pid})"
+  elif [ -n "${port_owner}" ] && is_cobot_cmd "${port_owner}"; then
+    chain_pid=$(chain_root_of "${port_owner}")
+    echo "[Status]: RUNNING (PID: ${chain_pid})"
+  elif [ -n "${roots}" ]; then
+    chain_pid=$(echo "${roots}" | head -n 1)
+    echo "[Status]: RUNNING (PID: ${chain_pid})"
+  else
+    echo "[Status]: STOPPED"
+  fi
+
+  # Process-chain count is reported EXPLICITLY: >1 means more than one bot tree
+  # is long-polling the same token, which Telegram answers with 409 Conflict and
+  # every instance dies. Surface it rather than hiding it behind a PID list.
+  if [ -n "${roots}" ]; then
+    local root_list
+    root_list=$(echo ${roots} | tr '\n' ' ' | sed 's/ $//')
+    echo "[Chains]:  ${chains} process chain(s) — root PID(s): ${root_list}"
+    if [ "${chains}" -gt 1 ]; then
+      log_warn "detected ${chains} CoBot process chains — they will fight over Telegram's long-poll (409 Conflict)."
+      log_warn "Fix: 'cobot stop' (clears all chains), then 'cobot start'."
+    fi
+  fi
+
+  if [ -n "${recorded_alive}" ]; then
+    echo "[PIDFile]: ${PID_FILE} → ${recorded} (alive)"
+  elif [ -f "${PID_FILE}" ]; then
+    echo "[PIDFile]: ${PID_FILE} → ${recorded:-?} (stale)"
+  fi
+
+  if [ -n "${recorded_alive}" ] || [ -n "${port_owner}" ] || [ -n "${roots}" ]; then
     if [ -n "${PROXY_URL}" ]; then
       echo "[Proxy]:  ${PROXY_URL}"
     else
       echo "[Proxy]:  Direct (None)"
     fi
-    echo "[Admin]:  $(get_admin_url)"
-  else
-    echo "[Status]: STOPPED"
+    echo "[Admin]:  ${admin_url}"
   fi
 
   # launchd supervision state. A job in gui/<uid> is what keeps the bot inside

@@ -174,6 +174,57 @@ test("sweepStaleRunning marks running tasks as aborted and returns them for noti
   assert.equal(store.listTasks(1).find((t) => t.id === "t1")!.status, "aborted");
   assert.equal(store.listTasks(1).find((t) => t.id === "t2")!.status, "done");
   assert.equal(store.listTasks(2).find((t) => t.id === "t3")!.status, "aborted");
+
+  // The end timestamp is PERSISTED, not just returned. An aborted row with a
+  // NULL ended_at reads as "still running" in the admin UI and pollutes any
+  // interval/overlap query with an open-ended interval.
+  assert.equal(typeof store.listTasks(1).find((t) => t.id === "t1")!.endedAt, "number");
+  assert.equal(typeof store.listTasks(2).find((t) => t.id === "t3")!.endedAt, "number");
+});
+
+test("sweepStaleRunning repairs legacy aborted rows that have no ended_at", () => {
+  // Older builds / the pre-fix `cobot stop` sqlite3 sweep could leave
+  // status='aborted' WITH ended_at NULL. Such a row is invisible to the
+  // `status='running'` scan above, so it would otherwise stay a ghost forever.
+  (store as any).db
+    .prepare("INSERT INTO running_tasks (id, bot_id, chat_id, project_path, prompt, status, started_at, ended_at) VALUES (?, ?, ?, ?, ?, 'aborted', ?, NULL)")
+    .run("ghost", "default", 5, "/g", "stale", 4242);
+
+  assert.deepEqual(store.sweepStaleRunning(), [], "nothing is 'running', so nothing is returned for notification");
+
+  const ghost = store.listTasks(5).find((t) => t.id === "ghost")!;
+  assert.equal(ghost.status, "aborted");
+  // Repaired with started_at: the only recorded fact. A zero-length interval
+  // understates the unknown duration but can never fabricate concurrency.
+  assert.equal(ghost.endedAt, 4242);
+});
+
+test("sweepStaleRunning is idempotent: a second scan changes nothing", () => {
+  store.insertTask({ id: "t1", chatId: 1, projectPath: "/p", sessionId: null,
+    prompt: "a", status: "running", startedAt: 7, endedAt: null });
+
+  assert.equal(store.sweepStaleRunning().length, 1);
+  const first = store.listTasks(1).find((t) => t.id === "t1")!;
+  assert.equal(first.status, "aborted");
+  assert.equal(typeof first.endedAt, "number");
+
+  // Second scan: no 'running' rows left, and the finished row must keep its
+  // original ended_at (not be re-stamped, shifted, or nulled).
+  assert.deepEqual(store.sweepStaleRunning(), []);
+  const second = store.listTasks(1).find((t) => t.id === "t1")!;
+  assert.equal(second.status, "aborted");
+  assert.equal(second.endedAt, first.endedAt);
+});
+
+test("sweepStaleRunning is idempotent on repaired legacy rows", () => {
+  (store as any).db
+    .prepare("INSERT INTO running_tasks (id, bot_id, chat_id, project_path, prompt, status, started_at, ended_at) VALUES (?, ?, ?, ?, ?, 'aborted', ?, NULL)")
+    .run("ghost", "default", 5, "/g", "stale", 4242);
+
+  store.sweepStaleRunning();
+  store.sweepStaleRunning();
+  const ghost = store.listTasks(5).find((t) => t.id === "ghost")!;
+  assert.equal(ghost.endedAt, 4242, "the repair is a no-op once ended_at is set");
 });
 
 test("sweepStaleRunning returns [] when nothing is running", () => {

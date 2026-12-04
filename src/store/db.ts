@@ -556,13 +556,31 @@ export class Store {
    *  their post-sweep (aborted) state, carrying chatId/prompt/projectPath for
    *  the notification. SELECT-then-UPDATE is safe at startup: nothing runs
    *  concurrently. (An intentional /restart is unaffected — cobot.sh's cmd_stop
-   *  pre-sweeps via sqlite3, so this finds zero rows then.) */
+   *  pre-sweeps via sqlite3, so this finds zero rows then.)
+   *
+   *  Every row this call aborts gets `ended_at = now` (the scan instant). A
+   *  crashed task's true end is unknowable; the scan instant is the moment the
+   *  task is actually closed, mirrors the live abort path (registry.finish
+   *  stamps Date.now()), and guarantees `ended_at >= started_at`. Rows are
+   *  never left as `aborted` with a NULL end — a NULL duration shows as
+   *  "running forever" in the admin UI and pollutes any interval/overlap query
+   *  with an open-ended interval.
+   *
+   *  Self-healing: older builds (and the pre-fix `cobot stop` sqlite3 sweep)
+   *  left `aborted` rows with a NULL `ended_at`. Those are repaired here too,
+   *  using `started_at` — the only fact on record. That makes the interval
+   *  zero-length, which understates an unknown duration but can never fabricate
+   *  concurrency or inflate a task's runtime. Idempotent: rows that already
+   *  have an end timestamp (or are still running) are untouched. */
   sweepStaleRunning(): RunningTask[] {
     const rows = this.db
       .prepare("SELECT * FROM running_tasks WHERE status = 'running'")
       .all() as Array<Record<string, unknown>>;
-    if (rows.length === 0) return [];
     const now = Date.now();
+    this.db
+      .prepare("UPDATE running_tasks SET ended_at = started_at WHERE status = 'aborted' AND ended_at IS NULL")
+      .run();
+    if (rows.length === 0) return [];
     this.db
       .prepare("UPDATE running_tasks SET status = 'aborted', ended_at = ? WHERE status = 'running'")
       .run(now);
