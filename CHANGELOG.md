@@ -1,0 +1,113 @@
+# Changelog
+
+All notable changes to CoBot are documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.0] - 2026-12-05
+
+### Added
+
+- **Multi-bot**: one CoBot process can serve several Telegram bots. Each
+  `telegram.bots[]` entry carries its own `id`, `token`, `allowedUsers`,
+  `defaultProject`, `engine`, `model` and optional `maxParallelTasks`. Every
+  chat-scoped row (`bindings`, `running_tasks`, `queued_tasks`, `cron_jobs`,
+  `audit_logs`) gains a `bot_id`; `bindings` is keyed by `(bot_id, chat_id)`.
+  Pre-existing rows migrate to `bot_id = 'default'`. Two entries may not share
+  a token — startup refuses it and reports only a `sha256` fingerprint.
+- **Global concurrency gate**: `concurrency.maxParallelTasks` (default `3`,
+  env `COBOT_MAX_PARALLEL_TASKS`) caps tasks running at once process-wide, with
+  an optional per-bot override. `concurrency.projectLock: serialize` (default)
+  allows one task per project directory. Tasks over a limit **queue instead of
+  being rejected**, and the wait reason (`project_busy` / `at_capacity`) is
+  persisted and shown by `/queue` and `/tasks`.
+- **Per-bot admin dimension**: `GET /admin/api/bots` returns non-secret bot
+  metadata plus live active/queued counts. Read endpoints accept `?bot=<id>`
+  (unknown id → HTTP 400; `all`/empty → no filter, rows carry `botId`). The
+  dashboard gains a BOT dropdown, a Bot column in the task/audit/cron tables,
+  and a per-bot summary table in "all bots" mode.
+- **DeepSeek Harness (`dsh`) engine**: a fourth engine, driven through the
+  `dsh --profile acp` JSON-RPC stdio runtime. `/engine dsh` switches a chat;
+  sessions are isolated per project, `/stop` maps to `session/cancel`. The
+  runtime is a single resident child shared by all chats.
+- **`dsh` model discovery**: `/models` prefers the local `dsh --profile web`
+  service catalog (recovering the endpoint and its rotating launch token from
+  the service's pm2 log), falls back to the ACP-advertised catalog, then to the
+  curated `dsh.models` config list.
+- **Engine/model at the top of the Telegram menu**: `/engine` and `/models` are
+  registered second and third in `setMyCommands` (right after `/start`).
+- **`Engine` / `Models` reply-keyboard buttons**, so switching engine or model
+  needs no slash command.
+- **OpenCode engine** and the multi-engine driver dispatch (`/engine`,
+  `/models` with live CLI model discovery, per-chat model picker).
+- **Antigravity CLI (`agy`) engine** with its own session listing and model
+  list.
+- **Engine/model usage breakdown** in the admin dashboard.
+- **Aqua-session launchd supervision**: the bot runs as a GUI-session
+  LaunchAgent so macOS releases login-keychain secrets to it (gh/git pushes
+  work). `cobot status` reports the session it landed in.
+- **Crash supervision on by default**: the generated plist uses
+  `KeepAlive` = `SuccessfulExit=false` with `ThrottleInterval 10` — restart on
+  a non-zero exit or signal, honour a clean exit 0. `COBOT_KEEPALIVE=0` opts
+  out.
+- **Live task-tracker panel** for the current todo list, auto-updating while a
+  task runs.
+- **`cobot update`** pulls the latest source, refreshes dependencies and
+  restarts the service.
+- **Interrupted-task notice**: a task left `running` when the process died is
+  reported to its chat on the next start and finalized as aborted in the
+  dashboard.
+
+### Changed
+
+- `dsh` `/models` only offers models the local ACP runtime can actually run.
+  The web catalog can advertise Web/Desktop-only routes; they are filtered out
+  of the pick list, and a model rejected at run time falls back to a runnable
+  default instead of failing the task.
+- A rejected `dsh` session resume (e.g. a session pinned to another cwd) now
+  starts a fresh session instead of failing the turn.
+- AGy text streams and events sanitize internal system messages and task logs
+  out of user-visible output.
+
+### Fixed
+
+- **Single launch chain** (409 Conflict): `cobot.sh __run` now `exec`s the bot
+  so launchd's PID is the chain root. A single-instance guard detects a rival
+  chain, warns, and exits `0` (standing down) instead of starting a second
+  poller on the same token.
+- **`ended_at` on swept tasks**: tasks marked `aborted` at startup (or by
+  `cobot stop`) are stamped with an end time, so they no longer read as
+  "still running" in the admin UI or skew duration/overlap queries.
+- **Rich Message edit failures** are retried as a fresh `sendRichMessage`
+  instead of dropping the reply, and `reply_markup` is no longer nested inside
+  rich payloads (which Telegram silently rejects).
+- **Duplicate summary text** in execution traces was removed by filtering
+  intermediate fragments and dropping the arbitrary truncation logic.
+- **Task tracker panel** now keeps its elapsed-time header ticking between todo
+  events via an unref'd heartbeat, and task tools (`TaskCreate`, `TaskUpdate`,
+  `TaskList`, `TaskGet`) are in the default approval skip list.
+- The admin server falls back to the next free port when its configured port is
+  in use, instead of crashing the bot.
+- The Claude driver includes `updatedInput` in auto-approve `canUseTool`
+  responses, satisfying the SDK's validation schema.
+- `canUseTool` permission modes are restricted to the two values usable
+  headlessly (`acceptEdits`, `bypassPermissions`); the others silently deny
+  writes without a TTY.
+
+## [0.1.0] - 2026-09-02
+
+Initial documented release.
+
+### Added
+
+- Telegram ↔ local Claude Code sessions via the Claude Agent SDK, with
+  streaming Markdown replies (Rich Message edits with HTML/plain fallback).
+- Per-chat project binding, session list/resume/switch, and a per-chat FIFO
+  task queue with `/stop` and `/drop`.
+- Cron-scheduled prompts (`/cron`).
+- Multimodal input: photos, PDFs, and text/code/log documents.
+- Guardrails: user allowlist, path whitelist, per-task turn cap, daily
+  cost/token caps, audit log, and interactive tool approval.
+- Built-in Web admin console (tasks, costs, tool usage, logs, config).
+- Skill browser (`/skills`) and in-chat project creation.
