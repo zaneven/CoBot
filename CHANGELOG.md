@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`/version` command**: replies `CoBot vX.Y.Z · Node vNN · started <uptime> ago`
+  (uptime from the process clock, no file read). The startup `CoBot bot started`
+  log line now carries `version`.
+- **Single-source version**: `src/version.ts` reads `package.json` (walking up
+  from the module location, so both `tsx src/…` and a compiled `dist/` build
+  resolve the same file) and never throws — an unresolvable path yields
+  `"unknown"`.
+- **Documentation consistency gate**: `src/docs/consistency.test.ts` (also runnable
+  alone via `npm run docs:check`) fails when a `BOT_COMMANDS` entry is missing
+  from `README.md` or `docs/commands.md`, when `CHANGELOG.md` has no section for
+  the current `package.json` version, or when a top-level
+  `config.example.yaml` key is undocumented in `README.md`.
+- **CI workflow**: `.github/workflows/ci.yml` runs install → native rebuild →
+  typecheck → tests on every push/PR to `main`.
+- **Release helper**: `scripts/release.sh` (`npm run release -- patch|minor|major`)
+  bumps `package.json`, refuses to tag unless the matching CHANGELOG section
+  exists, and never commits or pushes.
+
 - **Multi-bot**: one CoBot process can serve several Telegram bots. Each
   `telegram.bots[]` entry carries its own `id`, `token`, `allowedUsers`,
   `defaultProject`, `engine`, `model` and optional `maxParallelTasks`. Every

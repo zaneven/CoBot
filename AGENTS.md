@@ -186,3 +186,49 @@ git push                                             → fatal: could not read U
 2. **代理可用性**：`scutil --proxy` 确认 `127.0.0.1:10808` 代理正常开启。
 3. **残留任务清理**：`sqlite3 data/cobot.db "SELECT * FROM running_tasks WHERE status='running'"`（确认是否有未清理的死锁任务）。
 4. **日志分析**：查阅 `bot.log` 与 CoBot 控制台 pino 输出。
+
+---
+
+## 9. 文档契约（Documentation Contract）
+
+文档与代码的一致性由**门禁测试**强制，而不是靠记性。改动代码时必须同步文档，否则 `npm test` / `npm run docs:check` 会变红并直接告诉你缺什么。
+
+### 9.1 硬性规则
+
+| 改动类型 | 同一提交内必须完成 |
+| :--- | :--- |
+| **改行为 / 加功能** | 更新 `CHANGELOG.md`：在 `## [Unreleased]` 或当前版本小节下记录 Added / Changed / Fixed。 |
+| **新增 / 修改 / 删除命令** | 同步 `README.md` 的命令表 **和** `docs/commands.md`。`src/bot/commands.ts` 的 `BOT_COMMANDS` 是唯一真源，门禁从它解析出全部 `command: "xxx"` 并要求两份文档都出现 `/<name>`。 |
+| **新增 / 重命名配置键** | 同步 `config.example.yaml` 与 `README.md` 的 Configuration 段。门禁要求 `config.example.yaml` 的每个**顶层键**都能在 `README.md` 中找到；若确有内部专用键，必须在 `src/docs/consistency.test.ts` 的 `CONFIG_KEY_EXEMPT` 白名单里加一行并注明豁免理由（白名单越短越好）。 |
+| **发布版本** | 见 9.3。`package.json` 的 `version`、`CHANGELOG.md` 的 `## [X.Y.Z]` 小节、git tag `vX.Y.Z` **三者必须一致**。 |
+
+### 9.2 自检与提交信息
+
+```bash
+npm run docs:check   # 只跑文档门禁（命令覆盖 / CHANGELOG 版本 / 配置键覆盖）
+npm test             # 全量测试已包含该门禁
+```
+
+- 门禁以**本文件位置**推导仓库根，不依赖 `process.cwd()`，因此在任意目录、CI 中都能跑。
+- 提交信息使用 Conventional Commits 前缀，便于和 CHANGELOG 核对：
+  `feat:` / `fix:` / `docs:` / `refactor:` / `test:` / `chore:`（`chore(release): vX.Y.Z` 用于发版提交）。
+- 版本号的唯一真源是 `package.json`；运行时通过 `src/version.ts` 的 `getVersion()` 读取（`/version` 命令与启动日志都走它）。
+
+### 9.3 发布流程（`scripts/release.sh`）
+
+```bash
+# 1. 先在 CHANGELOG.md 写好 ## [X.Y.Z] 小节（脚本不会自动生成空小节）
+# 2. 工作区干净、位于 main 分支后执行：
+npm run release -- patch   # 或 minor / major
+# 3. 按脚本末尾提示 commit 并 push：
+#    git add package.json && git commit -m "chore(release): vX.Y.Z"
+#    git tag -f vX.Y.Z
+#    git push && git push --tags --force
+```
+
+脚本会：校验干净工作区 + `main` 分支 → 原子化 bump `package.json` 的 `version` → **确认 CHANGELOG 已有该版本小节**（没有则回滚并拒绝发布）→ 用该小节内容创建 annotated tag → 打印后续命令。**脚本绝不 commit、绝不 push。**
+
+### 9.4 CI
+
+`.github/workflows/ci.yml` 在 `ubuntu-latest` / Node 22 上跑 `npm ci` → `npm run rebuild:native` → `npm run typecheck` → `npm test`，即文档门禁与全量测试在每次 push / PR 到 `main` 时都会执行。
+

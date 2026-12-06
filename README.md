@@ -250,6 +250,7 @@ Each Telegram chat binds to **one whitelisted project directory**. Every prompt 
 | `/approve auto\|interactive\|list\|clear <tool\|all>` | Tool-call approval mode |
 | `/bot <start\|stop\|restart\|status\|install>` | Control the bot process (`--watch` for hot-reload) |
 | `/restart` | Restart the bot, keeping the current launch mode |
+| `/version` | Show the running version (`CoBot vX.Y.Z · Node vNN · started … ago`) |
 | `/help` | Show this list |
 
 The first three entries — `/start`, `/engine`, `/models` — are the top of the Telegram command menu (registered via `setMyCommands` in that order), so engine and model switching is always one tap away.

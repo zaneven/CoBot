@@ -15,6 +15,7 @@ import { dialogManager } from "./dialog.js";
 import { runBotCtl, tailBotLog, type BotCtlAction } from "./ctl.js";
 import { getSuggestion } from "./nextActions.js";
 import { logger } from "../util/logger.js";
+import { getVersion } from "../version.js";
 
 /** Single source of truth for the bot's commands. Drives both the Telegram
  *  command menu (setMyCommands) and the /help text so they stay in sync. */
@@ -46,6 +47,7 @@ export const BOT_COMMANDS: readonly BotCommandDef[] = [
   { command: "approve", usage: "/approve auto|interactive", description: "tool-call approval mode" },
   { command: "bot", usage: "/bot <start|stop|restart|status|install>", description: "control the bot (--watch for hot-reload)" },
   { command: "restart", usage: "/restart", description: "restart the bot (keeps current launch mode)" },
+  { command: "version", usage: "/version", description: "show the running version" },
   { command: "help", usage: "/help", description: "show this help" },
 ];
 
@@ -89,6 +91,30 @@ export async function handleStart(ctx: Context): Promise<void> {
 
 export async function handleHelp(ctx: Context): Promise<void> {
   await ctx.reply(HELP, { reply_markup: buildActionKeyboard() });
+}
+
+/** Human-readable elapsed time for /version: 42s · 17m · 3h12m · 2d5h. */
+export function formatUptime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "";
+  const total = Math.floor(seconds);
+  if (total < 60) return `${total}s`;
+  const mins = Math.floor(total / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return mins % 60 ? `${hours}h${mins % 60}m` : `${hours}h`;
+  const days = Math.floor(hours / 24);
+  return hours % 24 ? `${days}d${hours % 24}h` : `${days}d`;
+}
+
+/** /version — running build + runtime facts. Uptime is measured in-process
+ *  (process.uptime()), so it needs no file and resets naturally on restart;
+ *  the segment is omitted if the runtime cannot report it. */
+export async function handleVersion(ctx: Context): Promise<void> {
+  const version = getVersion();
+  const parts = [version === "unknown" ? "CoBot (version unknown)" : `CoBot v${version}`, `Node ${process.version}`];
+  const uptime = formatUptime(process.uptime());
+  if (uptime) parts.push(`started ${uptime} ago`);
+  await ctx.reply(parts.join(" · "));
 }
 
 // ── ReplyKeyboardMarkup — persistent quick-access bar ──────────────────

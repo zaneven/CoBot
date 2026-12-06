@@ -1,7 +1,7 @@
 import { spawn, type StdioOptions } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { readFileSync, existsSync, openSync, closeSync } from "node:fs";
+import { readFileSync, existsSync, openSync, closeSync, mkdirSync } from "node:fs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 // src/bot/ctl.ts → project root is two levels up.
@@ -66,7 +66,17 @@ export function runBotCtl(
     let fd: number | null = null;
     let stdio: StdioOptions;
     if (selfKill) {
-      fd = openSync(CTL_LOG, "a");
+      // `data/` is gitignored, so a fresh checkout (CI, a clean clone) has no
+      // data/ dir and openSync would throw BEFORE the spawn — making the
+      // promise never settle. Create it best-effort; if even that fails the
+      // error handler below resolves with a clear message.
+      try { mkdirSync(dirname(CTL_LOG), { recursive: true }); } catch { /* resolved below */ }
+      try {
+        fd = openSync(CTL_LOG, "a");
+      } catch (err) {
+        resolveResult({ ok: false, code: null, output: `[cannot open ${CTL_LOG}] ${String(err)}` });
+        return;
+      }
       stdio = ["ignore", fd, fd];
     } else {
       stdio = ["ignore", "pipe", "pipe"];

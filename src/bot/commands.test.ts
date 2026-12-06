@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { InlineKeyboard, Context } from "grammy";
-import { renderProjectsKeyboard, renderApprovalKeyboard, handleApprove, handleApproveModeCallback, handleBot, buildActionKeyboard, renderModelsKeyboard, handleModels, handleModelCallback, renderEngineKeyboard, handleEngine, handleEngineCallback, shouldPromptDshModel, dshModelPromptText, resetDshModelPromptThrottle } from "./commands.js";
+import { renderProjectsKeyboard, renderApprovalKeyboard, handleApprove, handleApproveModeCallback, handleBot, buildActionKeyboard, renderModelsKeyboard, handleModels, handleModelCallback, renderEngineKeyboard, handleEngine, handleEngineCallback, shouldPromptDshModel, dshModelPromptText, resetDshModelPromptThrottle, handleVersion, formatUptime } from "./commands.js";
+import { getVersion } from "../version.js";
 
 // grammY's InlineKeyboard instance carries the built grid on `.inline_keyboard`.
 type Button = { text?: string; callback_data?: string };
@@ -565,4 +566,28 @@ test("dshModelPromptText: empty catalog without error still tells the user how t
   const text = dshModelPromptText([], "");
   assert.match(text, /没有可选的模型/);
   assert.match(text, /\/models/);
+});
+
+// ── /version ────────────────────────────────────────────────────────────
+
+test("formatUptime: seconds / minutes / hours+minutes / days+hours", () => {
+  assert.equal(formatUptime(0), "0s");
+  assert.equal(formatUptime(59), "59s");
+  assert.equal(formatUptime(60), "1m");
+  assert.equal(formatUptime(17 * 60), "17m");
+  assert.equal(formatUptime(3 * 3600 + 12 * 60), "3h12m");
+  assert.equal(formatUptime(4 * 3600), "4h");
+  assert.equal(formatUptime(2 * 86400 + 5 * 3600), "2d5h");
+  assert.equal(formatUptime(-1), "");
+  assert.equal(formatUptime(Number.NaN), "");
+});
+
+test("/version replies with the package version, the Node runtime and uptime", async () => {
+  const { ctx, sent } = mkCtx();
+  await handleVersion(ctx);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!.text, new RegExp(`CoBot v${getVersion().replace(/\./g, "\\.")}`));
+  assert.match(sent[0]!.text, new RegExp(`Node ${process.version.replace(/\./g, "\\.")}`));
+  assert.match(sent[0]!.text, /started .+ ago/);
+  assert.match(sent[0]!.text, / · /, "segments separated by ·");
 });

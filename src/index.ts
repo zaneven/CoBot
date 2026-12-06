@@ -12,6 +12,7 @@ import { createProxyAgent } from "./util/proxy.js";
 import { AdminServer, type AdminBotInfo } from "./admin/server.js";
 import type { CronManager } from "./scheduler/cron.js";
 import { getSharedDshClient } from "./dsh/client.js";
+import { getVersion } from "./version.js";
 
 async function main(): Promise<void> {
   const proxyAgent = createProxyAgent();
@@ -152,7 +153,7 @@ async function main(): Promise<void> {
     if (adminEntry) adminEntry.username = me.username ?? "";
   }
   logger.info(
-    { bots: config.telegramBots.map((b) => b.id), usernames: meList.map((m) => m.username), hermes: config.hermes.enabled, permissionMode: config.claude.permissionMode, allowDangerousSkip: config.claude.allowDangerousSkip, taskTimeoutMs: config.claude.taskTimeoutMs },
+    { version: getVersion(), bots: config.telegramBots.map((b) => b.id), usernames: meList.map((m) => m.username), hermes: config.hermes.enabled, permissionMode: config.claude.permissionMode, allowDangerousSkip: config.claude.allowDangerousSkip, taskTimeoutMs: config.claude.taskTimeoutMs },
     "CoBot bot started",
   );
 

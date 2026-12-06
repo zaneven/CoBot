@@ -39,6 +39,7 @@ import {
   handleApproveModeCallback,
   handleBot,
   handleNextActionCallback,
+  handleVersion,
 } from "./commands.js";
 import { handlePhoto, handleDocument } from "./media.js";
 
@@ -118,6 +119,7 @@ export function createBot(
   bot.command("bot", (ctx) => handleBot(ctx));
   // /restart is a convenience alias for /bot restart.
   bot.command("restart", (ctx) => handleBot(ctx, "restart"));
+  bot.command("version", (ctx) => handleVersion(ctx));
 
   // /skills pagination: prev/next buttons (skp:<page>).
   bot.callbackQuery(/^skp:/, (ctx) => handleSkillsPage(ctx));

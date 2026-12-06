@@ -34,6 +34,7 @@ here too.
 | `/approve clear <tool\|all>` | Remove "always-allow" rules — a single tool, or `all` of them. |
 | `/bot <start\|stop\|restart\|status\|install>` | Control the bot process. `--watch` re-enables hot-reload on `start`/`restart`. |
 | `/restart` | Convenience alias for `/bot restart` — restart the bot, keeping the current launch mode. |
+| `/version` | Show the running version, Node runtime and process uptime — e.g. `CoBot v0.2.0 · Node v22.23.2 · started 3h12m ago`. |
 | `/help` | Show this help. |
 
 The four engines (`claude` / `opencode` / `agy` / `dsh`) can be selected globally (`backend` in `config.yaml`, env `COBOT_BACKEND`) or per chat with `/engine`. DeepSeek Harness runs through its ACP runtime — see [docs/dsh_engine.md](dsh_engine.md) for its streaming, sandbox and credential behaviour.
