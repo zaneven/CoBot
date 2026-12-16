@@ -10,6 +10,7 @@ here too.
 | Command | Description |
 |---|---|
 | `/start` | Show the welcome / command list. |
+| `/app` | Open the console — a Telegram Mini App served at `<miniapp.baseUrl>/app`. Replies with an inline **web app** button in a private chat. If `miniapp.baseUrl` is not configured it replies that the feature is disabled. |
 | `/projects` | List dev-root projects as inline buttons (paginated 5×2). Tap to switch the active project. |
 | `/project <name>` | Switch the active project by name. |
 | `/bind <path>` | Bind this chat to an explicit whitelisted path (must be under `projects` or a `devRoot`). |

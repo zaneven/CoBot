@@ -5,6 +5,19 @@ All notable changes to CoBot are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Telegram Mini App console (P0)**: a mobile console opened from a **控制台** menu button or the new `/app` command, served at `/app` on the admin port. It shows the current project / engine / model / session, running tasks with a live trace, the queue with wait reasons, recent tasks with their trace, and switches project, engine, model and session.
+- `/miniapp/api/*`: the JSON API behind it. Every request is authenticated against the `X-Telegram-Init-Data` header (HMAC verified per bot token, `auth_date` limited to 24h, user must be in that bot's `allowedUsers`); all reads and writes are scoped to the caller's own `(botId, chatId)`.
+- Config: `miniapp.enabled` / `miniapp.baseUrl` (env `COBOT_MINIAPP_URL` overrides both and enables the feature).
+
+### Changed
+
+- The admin dashboard (`/`) and `/admin/api/*` now accept loopback connections only; other origins get `403`. `/app` and `/miniapp/*` stay publicly reachable so they can be put behind a tunnel.
+- Rate limiting trusts `CF-Connecting-IP` / `X-Forwarded-For` only when the direct peer is loopback, so a public client can no longer forge its IP to evade the per-IP limits.
+
 ## [0.2.0] - 2026-12-05
 
 ### Added

@@ -1,0 +1,921 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>CoBot 控制台</title>
+<!-- Telegram requires its script to be the first one on the page. -->
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #fff);
+    --secondary-bg: var(--tg-theme-secondary-bg-color, #f1f1f3);
+    --text: var(--tg-theme-text-color, #111);
+    --hint: var(--tg-theme-hint-color, #7c7c80);
+    --link: var(--tg-theme-link-color, #2481cc);
+    --button: var(--tg-theme-button-color, #2481cc);
+    --button-text: var(--tg-theme-button-text-color, #fff);
+    --destructive: var(--tg-theme-destructive-text-color, #e53935);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Noto Sans SC", sans-serif;
+    font-size: 15px; line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  #app { display: flex; flex-direction: column; min-height: 100%; min-height: 100dvh; }
+  header {
+    position: sticky; top: 0; z-index: 5;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: calc(env(safe-area-inset-top, 0px) + 10px) 14px 10px;
+    background: var(--bg); border-bottom: 1px solid var(--secondary-bg);
+  }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  header .sub { font-size: 12px; color: var(--hint); }
+
+  #banner { display: none; padding: 10px 14px; font-size: 13px; background: var(--destructive); color: #fff; }
+  #banner.show { display: block; }
+
+  main { flex: 1; padding: 12px 14px calc(16px + var(--safe-bottom)); }
+  [data-view] { display: none; }
+  [data-view].active { display: block; }
+
+  nav {
+    position: sticky; bottom: 0; z-index: 5; display: flex;
+    background: var(--secondary-bg);
+    padding-bottom: var(--safe-bottom);
+  }
+  nav button {
+    flex: 1; min-height: 48px; border: 0; background: transparent; color: var(--hint);
+    font: inherit; font-size: 11px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  }
+  nav button .ico { font-size: 20px; line-height: 1; }
+  nav button.active { color: var(--link); }
+
+  .card {
+    background: var(--secondary-bg); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px;
+  }
+  .card h2 { font-size: 13px; margin: 0 0 8px; font-weight: 600; color: var(--hint); text-transform: uppercase; letter-spacing: .02em; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 32px; }
+  .row .k { color: var(--hint); flex: none; }
+  .row .v { text-align: right; word-break: break-all; }
+  .muted { color: var(--hint); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+
+  .bar { height: 8px; border-radius: 4px; background: var(--bg); overflow: hidden; margin-top: 6px; }
+  .bar > i { display: block; height: 100%; background: var(--button); width: 0; transition: width .3s; }
+  .bar.warn > i { background: var(--destructive); }
+
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .stat { text-align: center; }
+  .stat b { display: block; font-size: 17px; font-weight: 600; }
+  .stat span { font-size: 12px; color: var(--hint); }
+
+  button.btn {
+    display: block; width: 100%; min-height: 44px; padding: 10px 14px; margin: 0;
+    border: 0; border-radius: 10px; background: var(--button); color: var(--button-text);
+    font: inherit; font-size: 15px; cursor: pointer;
+  }
+  button.btn:disabled { opacity: .5; }
+  button.btn.secondary { background: var(--bg); color: var(--text); border: 1px solid var(--secondary-bg); }
+  button.btn.danger { background: var(--bg); color: var(--destructive); border: 1px solid var(--destructive); }
+  button.btn + button.btn { margin-top: 8px; }
+
+  ul.list { list-style: none; margin: 0; padding: 0; background: var(--secondary-bg); border-radius: 12px; overflow: hidden; }
+  ul.list li { border-bottom: 1px solid var(--bg); }
+  ul.list li:last-child { border-bottom: 0; }
+  ul.list button {
+    display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 14px;
+    border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+  }
+  ul.list .main { flex: 1; min-width: 0; }
+  ul.list .sub { font-size: 12px; color: var(--hint); }
+  ul.list .cur { color: var(--link); font-weight: 600; }
+  ul.list .item { padding: 10px 14px; }
+  .empty { padding: 16px 14px; color: var(--hint); font-size: 13px; text-align: center; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chips button {
+    min-height: 44px; padding: 8px 14px; border-radius: 22px; border: 1px solid var(--button);
+    background: transparent; color: var(--link); font: inherit; cursor: pointer;
+  }
+  .chips button.on { background: var(--button); color: var(--button-text); }
+
+  .note { font-size: 12px; color: var(--hint); margin: 8px 0 0; }
+  .alert { font-size: 13px; padding: 8px 12px; border-radius: 10px; margin-top: 8px; }
+  .alert.ok { background: rgba(46, 160, 67, .15); color: #2e9e46; }
+  .alert.err { background: rgba(229, 57, 53, .15); color: var(--destructive); }
+
+  form.inline { display: flex; flex-direction: column; gap: 8px; }
+  input[type=text] {
+    width: 100%; min-height: 44px; padding: 10px 12px; border-radius: 10px;
+    border: 1px solid var(--hint); background: var(--bg); color: var(--text); font: inherit; font-size: 15px;
+  }
+  input[type=text]::placeholder { color: var(--hint); }
+
+  details.task { border-bottom: 1px solid var(--bg); }
+  details.task:last-child { border-bottom: 0; }
+  details.task summary {
+    list-style: none; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 14px; cursor: pointer;
+  }
+  details.task summary::-webkit-details-marker { display: none; }
+  details.task summary .sub { font-size: 12px; color: var(--hint); }
+  details.task[open] summary { border-bottom: 1px solid var(--bg); }
+  .trace { padding: 8px 14px 12px; font-size: 13px; }
+  .trace .ev { padding: 4px 0; border-bottom: 1px solid var(--bg); white-space: pre-wrap; word-break: break-word; }
+  .trace .ev:last-child { border-bottom: 0; }
+  .trace .tag { display: inline-block; font-size: 10px; padding: 0 6px; border-radius: 6px; background: var(--bg); color: var(--hint); margin-right: 6px; vertical-align: 1px; }
+  .trace .thinking { color: var(--hint); font-style: italic; }
+  .trace .tool { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .trace .toolResult { color: var(--hint); font-size: 12px; }
+
+  #toast {
+    position: fixed; left: 50%; bottom: calc(76px + var(--safe-bottom)); transform: translateX(-50%);
+    max-width: 88vw; padding: 8px 14px; border-radius: 18px; background: var(--text); color: var(--bg);
+    font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 9;
+  }
+  #toast.show { opacity: 1; }
+  .loading { color: var(--hint); font-size: 13px; padding: 12px; text-align: center; }
+  .err-line { color: var(--destructive); font-size: 13px; padding: 8px 0; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>CoBot 控制台</h1>
+    <span class="sub mono" id="hdrSub">连接中…</span>
+  </header>
+  <div id="banner" role="alert">登录已过期，请关闭后重新从菜单打开控制台</div>
+  <main>
+    <section data-view="overview">
+      <div class="card">
+        <h2>当前状态</h2>
+        <div class="row"><span class="k">项目</span><span class="v" id="ovProject">—</span></div>
+        <div class="row"><span class="k">引擎</span><span class="v" id="ovEngine">—</span></div>
+        <div class="row"><span class="k">模型</span><span class="v" id="ovModel">—</span></div>
+        <div class="row"><span class="k">会话</span><span class="v mono" id="ovSession">—</span></div>
+        <div class="row"><span class="k">审批模式</span><span class="v" id="ovApproval">—</span></div>
+        <div class="row"><span class="k">Auto</span><span class="v" id="ovAuto">—</span></div>
+        <div class="row"><span class="k">Context</span><span class="v" id="ovContext">—</span></div>
+        <div class="bar" id="ovContextBar"><i></i></div>
+      </div>
+      <div class="card">
+        <h2>今日</h2>
+        <div class="grid3">
+          <div class="stat"><b id="stTasks">—</b><span>任务</span></div>
+          <div class="stat"><b id="stCost">—</b><span>成本 (USD)</span></div>
+          <div class="stat"><b id="stTokens">—</b><span>Tokens</span></div>
+        </div>
+      </div>
+      <div class="card" id="ovRunCard">
+        <h2>运行中</h2>
+        <div id="ovRunning" class="muted">加载中…</div>
+        <button class="btn danger" id="btnAbort" style="display:none">⏹ 中止</button>
+      </div>
+      <div class="card">
+        <div class="row"><span class="k">队列</span><span class="v" id="ovQueue">—</span></div>
+        <div class="row"><span class="k">版本</span><span class="v mono" id="ovVersion">—</span></div>
+        <div class="row"><span class="k">运行时长</span><span class="v" id="ovUptime">—</span></div>
+      </div>
+    </section>
+
+    <section data-view="tasks">
+      <div class="card">
+        <h2>运行中</h2>
+        <div id="tkActive" class="muted">加载中…</div>
+        <div id="tkLive" class="trace" style="display:none"></div>
+      </div>
+      <div class="card">
+        <h2>队列</h2>
+        <div id="tkQueued" class="muted">加载中…</div>
+        <button class="btn danger" id="btnDrop" style="display:none">🗑 清空队列</button>
+      </div>
+      <div class="card">
+        <h2>最近任务</h2>
+        <div id="tkRecent" class="muted">加载中…</div>
+      </div>
+    </section>
+
+    <section data-view="projects">
+      <div class="card">
+        <h2>项目</h2>
+        <div id="prList" class="muted">加载中…</div>
+        <p class="note">切换项目会重置当前会话。</p>
+        <button class="btn danger" id="btnUnbind" style="display:none">解绑当前项目</button>
+      </div>
+      <div class="card">
+        <h2>新建项目</h2>
+        <form class="inline" id="formNew">
+          <input type="text" id="inpNew" placeholder="项目名称（在第一个 devRoot 下创建）" autocomplete="off">
+          <button class="btn" type="submit">＋ 新建并切换</button>
+        </form>
+      </div>
+      <div class="card">
+        <h2>按路径绑定</h2>
+        <form class="inline" id="formBind">
+          <input type="text" id="inpBind" placeholder="/path/to/project" autocomplete="off">
+          <button class="btn secondary" type="submit">绑定</button>
+        </form>
+        <p class="note" id="prRoots"></p>
+      </div>
+    </section>
+
+    <section data-view="sessions">
+      <div class="card">
+        <div class="chips" id="seScope">
+          <button data-scope="project" class="on">本项目</button>
+          <button data-scope="all">全部</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2 id="seTitle">会话</h2>
+        <div id="seList" class="muted">加载中…</div>
+        <button class="btn secondary" id="btnNewSession">🆕 新建会话</button>
+      </div>
+    </section>
+
+    <section data-view="engine">
+      <div class="card">
+        <h2>引擎</h2>
+        <div class="chips" id="enEngines"></div>
+        <p class="note">切换引擎会重置当前会话。</p>
+        <div id="enDsh"></div>
+      </div>
+      <div class="card">
+        <h2>模型</h2>
+        <div id="enModels" class="muted">加载中…</div>
+        <p class="note">生效规则：会话选择 &gt; 全局配置 &gt; 引擎默认。</p>
+      </div>
+    </section>
+  </main>
+  <nav>
+    <button data-tab="overview" class="active"><span class="ico">📊</span>总览</button>
+    <button data-tab="tasks"><span class="ico">▶️</span>任务</button>
+    <button data-tab="projects"><span class="ico">📁</span>项目</button>
+    <button data-tab="sessions"><span class="ico">💬</span>会话</button>
+    <button data-tab="engine"><span class="ico">⚙️</span>引擎·模型</button>
+  </nav>
+</div>
+<div id="toast"></div>
+
+<script>
+"use strict";
+const tg = window.Telegram.WebApp;
+tg.ready();
+tg.expand();
+
+const API = "/miniapp/api";
+const POLL_MS = 2000;
+const MAX_TRACE_EVENTS = 100;
+let expired = false;
+let state = null;
+let tab = "overview";
+let traceFor = null;       // taskId whose live trace is open
+let historyTrace = null;   // taskId of the expanded history entry
+let toastTimer = 0;
+
+const $ = (id) => document.getElementById(id);
+
+// ── feedback ──────────────────────────────────────────────────────────
+function toast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 1800);
+}
+
+function confirmAction(message) {
+  return new Promise((resolve) => {
+    if (tg.showConfirm) { tg.showConfirm(message, resolve); return; }
+    resolve(window.confirm(message));
+  });
+}
+
+function haptic() { try { tg.HapticFeedback?.impactOccurred("light"); } catch { /* optional */ } }
+
+// ── API ───────────────────────────────────────────────────────────────
+class ApiError extends Error {
+  constructor(status, message, code) { super(message); this.status = status; this.code = code; }
+}
+
+async function api(path, { method = "GET", body } = {}) {
+  const headers = { "X-Telegram-Init-Data": tg.initData };
+  let payload;
+  if (body !== undefined) { headers["Content-Type"] = "application/json"; payload = JSON.stringify(body); }
+  let res;
+  try {
+    res = await fetch(API + path, { method, headers, body: payload });
+  } catch (err) {
+    throw new ApiError(0, "网络错误，无法连接服务器");
+  }
+  let data = null;
+  try { data = await res.json(); } catch { /* non-JSON body */ }
+  if (res.status === 401 && data?.code === "expired") {
+    expire();
+    throw new ApiError(401, "登录已过期");
+  }
+  if (res.status === 401) {
+    expire();
+    throw new ApiError(401, "未授权");
+  }
+  if (!res.ok) throw new ApiError(res.status, (data && data.error) || ("请求失败 (" + res.status + ")"));
+  return data;
+}
+
+function expire() {
+  if (expired) return;
+  expired = true;
+  $("banner").classList.add("show");
+  $("hdrSub").textContent = "已过期";
+}
+
+function fail(err, where) {
+  if (err.status === 401) return;
+  const el = typeof where === "string" ? $(where) : where;
+  if (el) {
+    el.classList.remove("muted");
+    el.innerHTML = "";
+    const d = document.createElement("div");
+    d.className = "err-line";
+    d.textContent = err.message || String(err);
+    el.appendChild(d);
+  }
+  toast(err.message || String(err));
+}
+
+function busy(button, on) { if (button) button.disabled = on; }
+
+// ── formatting ────────────────────────────────────────────────────────
+function relTime(ms) {
+  if (!ms) return "—";
+  const s = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (s < 60) return "刚刚";
+  if (s < 3600) return Math.floor(s / 60) + " 分钟前";
+  if (s < 86400) return Math.floor(s / 3600) + " 小时前";
+  return Math.floor(s / 86400) + " 天前";
+}
+function since(ms) {
+  const s = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (s < 60) return s + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m" + (s % 60) + "s";
+  const m = Math.floor(s / 60);
+  return Math.floor(m / 60) + "h" + (m % 60) + "m";
+}
+function elapsed(s) {
+  if (s == null) return "—";
+  if (s < 60) return s + " 秒";
+  if (s < 3600) return Math.floor(s / 60) + " 分钟";
+  if (s < 86400) return Math.floor(s / 3600) + " 小时 " + Math.floor((s % 3600) / 60) + " 分";
+  return Math.floor(s / 86400) + " 天 " + Math.floor((s % 86400) / 3600) + " 小时";
+}
+const num = (n) => (typeof n === "number" ? n.toLocaleString("en-US") : "—");
+const usd = (n) => (typeof n === "number" ? "$" + (n < 0.01 ? n.toFixed(4) : n.toFixed(2)) : "—");
+const short = (id, n = 8) => (id ? id.slice(0, n) + "…" : "新会话");
+
+function set(id, text) { const el = $(id); if (el) el.textContent = text; }
+
+// ── rendering: overview ───────────────────────────────────────────────
+function renderOverview() {
+  if (!state) return;
+  set("ovProject", state.project ? state.project.name : "未绑定项目");
+  $("ovProject").classList.toggle("muted", !state.project);
+  const e = state.engine;
+  set("ovEngine", e.selected ? e.selected + "（会话选择）" : e.effective + "（全局默认）");
+  set("ovModel", state.model.effective ?? "引擎默认");
+  set("ovSession", state.sessionId ? short(state.sessionId) : "新会话");
+  set("ovApproval", state.approvalMode ?? "—");
+  set("ovAuto", state.auto ? "开启" : "关闭");
+  const pct = state.contextUsagePct;
+  set("ovContext", pct == null ? "暂无数据" : pct + "%");
+  const bar = $("ovContextBar");
+  bar.classList.toggle("warn", typeof pct === "number" && pct >= 80);
+  bar.firstElementChild.style.width = (typeof pct === "number" ? Math.min(100, pct) : 0) + "%";
+
+  set("stTasks", num(state.today.tasks));
+  set("stCost", usd(state.today.costUsd));
+  set("stTokens", num(state.today.tokens));
+
+  const r = state.running;
+  const runEl = $("ovRunning");
+  runEl.classList.remove("muted");
+  runEl.textContent = r ? (r.narration || r.displayText) : "没有正在运行的任务";
+  runEl.classList.toggle("ellipsis", !!r);
+  runEl.classList.toggle("muted", !r);
+  $("btnAbort").style.display = r ? "" : "none";
+  set("ovQueue", state.queuedCount + " 条排队中");
+  set("ovVersion", state.server.version);
+  set("ovUptime", elapsed(state.server.uptimeSeconds));
+}
+
+// ── rendering: tasks ──────────────────────────────────────────────────
+const STATUS_EMOJI = { done: "✅", error: "❌", aborted: "⏹", running: "▶️" };
+
+function traceEventHtml(ev) {
+  const type = ev.eventType || "status";
+  let data = ev.eventData;
+  try { const p = JSON.parse(data); if (typeof p === "string") data = p; else if (p && typeof p === "object") data = JSON.stringify(p, null, 0); } catch { /* keep raw */ }
+  if (data == null) data = "";
+  const body = typeof data === "string" ? data : JSON.stringify(data);
+  const cls = type === "thinking" ? "thinking" : type === "tool" || type === "toolResult" ? type : "";
+  const tag = type === "status" ? "" : '<span class="tag">' + type + "</span>";
+  return '<div class="ev ' + cls + '">' + tag + escapeHtml(truncate(body, 2000)) + "</div>";
+}
+function truncate(s, n) { return s.length > n ? s.slice(0, n) + "…" : s; }
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function renderTrace(el, events, label) {
+  el.classList.remove("muted");
+  el.innerHTML = "";
+  const shown = events.slice(-MAX_TRACE_EVENTS);
+  if (!shown.length) { el.textContent = label || "还没有执行记录"; return; }
+  for (const ev of shown) el.insertAdjacentHTML("beforeend", traceEventHtml(ev));
+  el.scrollTop = el.scrollHeight;
+}
+
+function renderActive(active, live) {
+  const el = $("tkActive");
+  el.innerHTML = "";
+  el.classList.remove("muted");
+  if (!active.length) { el.textContent = "没有正在运行的任务"; el.classList.add("muted"); $("tkLive").style.display = "none"; return; }
+  for (const r of active) {
+    const row = document.createElement("div");
+    row.className = "row";
+    row.innerHTML = '<span class="main ellipsis">' + escapeHtml(truncate(r.narration || r.displayText, 120)) + "</span>" +
+      '<span class="sub">' + since(r.startedAt) + "</span>";
+    el.appendChild(row);
+    if (r.taskId !== traceFor) {
+      const b = document.createElement("button");
+      b.className = "btn secondary";
+      b.style.marginTop = "8px";
+      b.textContent = "实时执行流";
+      b.onclick = () => { traceFor = r.taskId; renderActive(active, null); loadLiveTrace(); };
+      el.appendChild(b);
+    }
+  }
+  const liveEl = $("tkLive");
+  if (traceFor && active.some((r) => r.taskId === traceFor)) {
+    liveEl.style.display = "";
+    if (live) renderTrace(liveEl, live.events || []);
+  } else {
+    liveEl.style.display = "none";
+  }
+}
+
+function renderQueued(queued) {
+  const el = $("tkQueued");
+  el.innerHTML = "";
+  el.classList.remove("muted");
+  if (!queued.length) { el.textContent = "队列为空"; el.classList.add("muted"); }
+  for (let i = 0; i < queued.length; i++) {
+    const q = queued[i];
+    const d = document.createElement("div");
+    d.className = "row";
+    d.innerHTML = '<span class="main"><span class="ellipsis" style="display:block">' + (i + 1) + ". " + escapeHtml(truncate(q.displayText, 80)) + "</span>" +
+      '<span class="sub">' + escapeHtml(q.waitReason || "等待调度") + "</span></span>";
+    el.appendChild(d);
+  }
+  $("btnDrop").style.display = queued.length ? "" : "none";
+}
+
+function renderRecent(recent) {
+  const el = $("tkRecent");
+  el.innerHTML = "";
+  el.classList.remove("muted");
+  if (!recent.length) { el.textContent = "还没有任务"; el.classList.add("muted"); return; }
+  for (const t of recent) {
+    const d = document.createElement("details");
+    d.className = "task";
+    d.dataset.id = t.id;
+    const summary = document.createElement("summary");
+    summary.innerHTML = (STATUS_EMOJI[t.status] || "•") + '<span class="main"><span class="ellipsis" style="display:block">' + escapeHtml(truncate(t.prompt, 60)) + "</span>" +
+      '<span class="sub">' + escapeHtml(t.engine || "claude") + " · " + relTime(t.startedAt) + "</span></span>";
+    const body = document.createElement("div");
+    body.className = "trace muted";
+    body.textContent = "加载中…";
+    d.appendChild(summary);
+    d.appendChild(body);
+    d.addEventListener("toggle", async () => {
+      if (!d.open) { historyTrace = null; return; }
+      historyTrace = t.id;
+      await showHistoryTrace(t.id, body);
+    });
+  }
+  // Keep the row the user expanded open (with its already-loaded trace)
+  // across the 2s re-render instead of collapsing it back to "loading".
+  if (historyTrace) {
+    const open = [...el.querySelectorAll("details.task")].find((x) => x.dataset.id === historyTrace);
+    if (!open) { historyTrace = null; return; }
+    const cached = historyTraces.get(historyTrace);
+    if (cached) renderTrace(open.querySelector(".trace"), cached);
+    open.open = true;
+  }
+}
+
+/** Trace of an expanded history row, keyed by task id, so a re-render does not refetch. */
+const historyTraces = new Map();
+
+async function showHistoryTrace(taskId, body) {
+  const cached = historyTraces.get(taskId);
+  if (cached) { renderTrace(body, cached); return; }
+  try {
+    const r = await api("/tasks/trace?id=" + encodeURIComponent(taskId));
+    historyTraces.set(taskId, r.trace || []);
+    if (historyTrace === taskId) {
+      const row = [...document.querySelectorAll('[data-view="tasks"] details.task')].find((x) => x.dataset.id === taskId);
+      renderTrace(row ? row.querySelector(".trace") : body, r.trace || []);
+    }
+  } catch (err) { fail(err, body); }
+}
+
+async function loadState() {
+  if (expired) return;
+  try {
+    const r = await api("/state");
+    state = r.state;
+    set("hdrSub", state.project ? state.project.name : "未绑定");
+    renderOverview();
+    if (tab === "engine") renderEngines();
+  } catch (err) { fail(err, "ovProject"); }
+}
+
+/** Re-read whatever the visible tab depends on, after a mutation. */
+async function refresh() {
+  await loadState();
+  if (expired) return;
+  if (tab === "tasks") await loadTasks();
+  else if (tab === "projects") await loadProjects();
+  else if (tab === "sessions") await loadSessions();
+  else if (tab === "engine") await loadModels();
+}
+
+let loadingTasks = false;
+async function loadTasks() {
+  if (expired || loadingTasks) return;
+  loadingTasks = true;
+  try {
+    const d = await api("/tasks");
+    if (state) { state.running = d.active[0] || null; state.queuedCount = d.queued.length; }
+    if (tab === "tasks") {
+      renderActive(d.active, null);
+      renderQueued(d.queued);
+      renderRecent(d.recent);
+    }
+  } catch (err) {
+    if (tab === "tasks") fail(err, "tkActive");
+  } finally {
+    loadingTasks = false;
+  }
+}
+
+async function loadLiveTrace() {
+  if (expired || !traceFor) return;
+  try {
+    const live = await api("/tasks/live-trace?id=" + encodeURIComponent(traceFor));
+    if (!traceFor) return;
+    // The task may have finished between polls; /tasks then clears traceFor.
+    if (live.finished) traceFor = null;
+    renderTrace($("tkLive"), live.events || []);
+  } catch (err) {
+    if (err.status === 404) { traceFor = null; $("tkLive").style.display = "none"; return; }
+    fail(err, $("tkLive"));
+  }
+}
+
+// ── rendering: projects ───────────────────────────────────────────────
+let projectsCache = null;
+
+function renderProjects(data) {
+  projectsCache = data;
+  const el = $("prList");
+  el.innerHTML = "";
+  el.classList.remove("muted");
+  if (!data.projects.length) {
+    el.textContent = "devRoots 下还没有项目";
+    el.classList.add("muted");
+  } else {
+    const ul = document.createElement("ul");
+    ul.className = "list";
+    for (const p of data.projects) {
+      const li = document.createElement("li");
+      const b = document.createElement("button");
+      b.innerHTML = '<span class="cur">' + (p.current ? "● " : "") + "</span>" +
+        '<span class="main"><span class="ellipsis" style="display:block">' + escapeHtml(p.name) + "</span>" +
+        '<span class="sub mono">' + escapeHtml(p.path) + "</span></span>";
+      b.onclick = () => switchProject(p);
+      li.appendChild(b);
+      ul.appendChild(li);
+    }
+    el.appendChild(ul);
+  }
+  $("btnUnbind").style.display = data.current ? "" : "none";
+  $("prRoots").textContent = data.devRoots.length ? "允许的根目录：" + data.devRoots.join("、") : "未配置 devRoots";
+}
+
+async function switchProject(p) {
+  if (p.current) { toast("已经是当前项目"); return; }
+  if (!(await confirmAction("切换到 " + p.name + "？切换项目会重置当前会话。"))) return;
+  try {
+    const r = await api("/project", { method: "POST", body: { name: p.name } });
+    state = r.state;
+    toast("已切换到 " + p.name);
+    haptic();
+    await refresh();
+  } catch (err) { fail(err, "prList"); }
+}
+
+async function loadProjects() {
+  if (expired) return;
+  try {
+    renderProjects(await api("/projects"));
+  } catch (err) { fail(err, "prList"); }
+}
+
+$("formNew").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const input = $("inpNew");
+  const name = input.value.trim();
+  if (!name) { toast("请输入项目名称"); return; }
+  const btn = ev.target.querySelector("button");
+  busy(btn, true);
+  try {
+    const r = await api("/project/new", { method: "POST", body: { name } });
+    state = r.state;
+    input.value = "";
+    toast("已创建并切换");
+    haptic();
+    await refresh();
+  } catch (err) { fail(err, "prList"); } finally { busy(btn, false); }
+});
+
+$("formBind").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const input = $("inpBind");
+  const path = input.value.trim();
+  if (!path) { toast("请输入路径"); return; }
+  if (!(await confirmAction("绑定到 " + path + "？会重置当前会话。"))) return;
+  try {
+    const r = await api("/bind", { method: "POST", body: { path } });
+    state = r.state;
+    input.value = "";
+    toast("已绑定");
+    await refresh();
+  } catch (err) { fail(err, "prList"); }
+});
+
+$("btnUnbind").addEventListener("click", async () => {
+  if (!(await confirmAction("解绑当前项目？之后需要重新选择项目才能运行任务。"))) return;
+  try {
+    const r = await api("/unbind", { method: "POST", body: {} });
+    state = r.state;
+    toast("已解绑");
+    await refresh();
+  } catch (err) { fail(err, "prList"); }
+});
+
+// ── rendering: sessions ───────────────────────────────────────────────
+let sessionScope = "project";
+
+function renderSessions(data) {
+  set("seTitle", (data.scope === "all" ? "全部会话" : "本项目会话") + " [" + data.engine + "]");
+  const el = $("seList");
+  el.innerHTML = "";
+  el.classList.remove("muted");
+  if (!data.sessions.length) {
+    el.textContent = "没有找到会话";
+    el.classList.add("muted");
+    return;
+  }
+  const ul = document.createElement("ul");
+  ul.className = "list";
+  for (const s of data.sessions) {
+    const li = document.createElement("li");
+    const b = document.createElement("button");
+    b.innerHTML = '<span class="cur">' + (s.current ? "● " : "") + "</span>" +
+      '<span class="main"><span class="ellipsis" style="display:block">' + escapeHtml(truncate(s.summary || "(无标题)", 60)) + "</span>" +
+      '<span class="sub">' + escapeHtml(short(s.sessionId, 6)) + " · " + relTime(s.lastModified) + "</span></span>";
+    b.onclick = () => switchSession(s);
+    li.appendChild(b);
+    ul.appendChild(li);
+  }
+  el.appendChild(ul);
+}
+
+async function switchSession(s) {
+  try {
+    const r = await api("/session", { method: "POST", body: { sessionId: s.sessionId } });
+    state = r.state;
+    toast("已切换会话");
+    haptic();
+    await refresh();
+  } catch (err) { fail(err, "seList"); }
+}
+
+async function loadSessions() {
+  if (expired) return;
+  try {
+    renderSessions(await api("/sessions?scope=" + sessionScope));
+  } catch (err) {
+    const el = $("seList");
+    el.innerHTML = "";
+    el.classList.remove("muted");
+    const d = document.createElement("div");
+    d.className = "err-line";
+    d.textContent = err.message;
+    el.appendChild(d);
+  }
+}
+
+$("seScope").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button[data-scope]");
+  if (!b || b.dataset.scope === sessionScope) return;
+  sessionScope = b.dataset.scope;
+  for (const x of $("seScope").querySelectorAll("button")) x.classList.toggle("on", x === b);
+  await loadSessions();
+});
+
+$("btnNewSession").addEventListener("click", async () => {
+  if (!(await confirmAction("新建会话？当前会话的上下文将不再延续（历史记录不会被删除）。"))) return;
+  try {
+    const r = await api("/session", { method: "POST", body: { action: "new" } });
+    state = r.state;
+    toast("已新建会话");
+    haptic();
+    await refresh();
+  } catch (err) { fail(err, "seList"); }
+});
+
+// ── rendering: engine & model ─────────────────────────────────────────
+const ENGINES = ["claude", "opencode", "agy", "dsh"];
+let modelCache = null;
+
+function renderEngines() {
+  if (!state) return;
+  const box = $("enEngines");
+  box.innerHTML = "";
+  const sel = state.engine.selected;
+  // The effective engine is what actually runs: the session pick, or else the global default.
+  const eff = state.engine.effective;
+  const mk = (label, active) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = (active ? "● " : "") + label;
+    b.classList.toggle("on", active);
+    b.setAttribute("aria-pressed", String(active));
+    return b;
+  };
+  for (const e of ENGINES) {
+    const b = mk(e + (e === eff ? " ⚙" : ""), sel === e);
+    b.onclick = () => switchEngine(e);
+    box.appendChild(b);
+  }
+  const follow = mk("跟随全局默认 (" + state.engine.default + ")", sel === null);
+  follow.onclick = () => switchEngine("default");
+  box.appendChild(follow);
+}
+
+function showDshNotice(available) {
+  const box = $("enDsh");
+  box.innerHTML = "";
+  if (available === false) {
+    const a = document.createElement("div");
+    a.className = "alert err";
+    a.textContent = "⚠️ 未检测到 dsh CLI，切换到 dsh 后任务可能无法启动。";
+    box.appendChild(a);
+  }
+}
+
+async function switchEngine(value) {
+  const sel = state?.engine.selected;
+  if (sel === undefined) return;
+  if ((value === "default" && sel === null) || value === sel) { toast("已经是当前设置"); return; }
+  if (!(await confirmAction("切换引擎会重置当前会话。继续？"))) return;
+  try {
+    const r = await api("/engine", { method: "POST", body: { engine: value } });
+    state = r.state;
+    showDshNotice(r.dshAvailable);
+    toast("已切换引擎");
+    haptic();
+    renderEngines();
+    await loadModels();
+  } catch (err) { fail(err, "enEngines"); }
+}
+
+function renderModels(list) {
+  const el = $("enModels");
+  el.innerHTML = "";
+  el.classList.remove("muted");
+  if (!list) { el.textContent = "加载中…"; el.classList.add("muted"); return; }
+  const selected = state?.model.selected ?? null;
+  const make = (label, value, active) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = (active ? "● " : "") + label;
+    b.classList.toggle("on", active);
+    b.setAttribute("aria-pressed", String(active));
+    b.onclick = async () => {
+      if (active) { toast("已经是当前设置"); return; }
+      try {
+        const r = await api("/model", { method: "POST", body: { model: value } });
+        state = r.state;
+        toast("已切换模型");
+        haptic();
+        renderModels(list);
+        renderEngines();
+      } catch (err) { fail(err, "enModels"); }
+    };
+    return b;
+  };
+  const wrap = document.createElement("div");
+  wrap.className = "chips";
+  const items = list.models || [];
+  if (!items.length) {
+    const d = document.createElement("div");
+    d.className = "muted";
+    d.textContent = list.note || "没有可用模型";
+    wrap.appendChild(d);
+  }
+  for (const m of items) wrap.appendChild(make(m, m, selected === m));
+  const cfgDefault = list.defaultModel || state?.model.default || null;
+  wrap.appendChild(make(cfgDefault ? "默认（跟随配置：" + cfgDefault + "）" : "默认（跟随配置）", null, selected === null));
+  el.appendChild(wrap);
+  if (list.note && items.length) {
+    const n = document.createElement("p");
+    n.className = "note";
+    n.textContent = list.note;
+    el.appendChild(n);
+  }
+}
+
+async function loadModels() {
+  if (expired || !state) return;
+  const el = $("enModels");
+  el.classList.remove("muted");
+  try {
+    renderModels(await api("/models"));
+  } catch (err) { fail(err, el); }
+}
+
+function pollTick() {
+  if (document.hidden || expired) return;
+  loadState();
+  // Polling every 2s would also re-fetch the engine's model list (a CLI call
+  // for some engines) and reset every list's scroll position, so those tabs
+  // only refresh their state; they re-read on entry and after a mutation.
+  if (tab === "tasks") { loadTasks(); loadLiveTrace(); }
+}
+
+function showTab(name) {
+  tab = name;
+  for (const b of document.querySelectorAll("nav button")) b.classList.toggle("active", b.dataset.tab === name);
+  for (const v of document.querySelectorAll("[data-view]")) v.classList.toggle("active", v.dataset.view === name);
+  loadState();
+  if (name === "tasks") { loadTasks(); loadLiveTrace(); }
+  else if (name === "projects") loadProjects();
+  else if (name === "sessions") loadSessions();
+  else if (name === "engine") { renderEngines(); loadModels(); }
+}
+
+document.querySelector("nav").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-tab]");
+  if (b) showTab(b.dataset.tab);
+});
+
+$("btnAbort").addEventListener("click", async () => {
+  const running = state?.running;
+  if (!running) return;
+  if (!(await confirmAction("中止当前任务？"))) return;
+  try {
+    await api("/tasks/abort", { method: "POST", body: { taskId: running.taskId } });
+    toast("已中止");
+    haptic();
+    await loadState();
+  } catch (err) { fail(err, "ovRunning"); }
+});
+
+$("btnDrop").addEventListener("click", async () => {
+  if (!(await confirmAction("清空队列？正在运行的任务不受影响。"))) return;
+  try {
+    const r = await api("/queue/drop", { method: "POST", body: {} });
+    toast("已清空 " + r.dropped + " 条");
+    await loadTasks();
+  } catch (err) { fail(err, "tkQueued"); }
+});
+
+document.addEventListener("visibilitychange", () => {
+  // Resume immediately when the app comes back to the foreground.
+  if (!document.hidden && !expired) pollTick();
+});
+
+setInterval(pollTick, POLL_MS);
+showTab("overview");
+
+</script>
+</body>
+</html>

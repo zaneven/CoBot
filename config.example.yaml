@@ -103,3 +103,8 @@ admin:
   authEnabled: true # whether bearer token authentication is required (default: true)
   apiKey: "" # Secret key for Admin API bearer authentication
 
+# Telegram Mini App console (public HTTPS address that forwards /app and /miniapp/* to the admin port)
+miniapp:
+  enabled: false # true = attach a "控制台" menu button and enable /app (requires baseUrl)
+  baseUrl: "" # e.g. https://cobot.example.com — no trailing slash (env: COBOT_MINIAPP_URL overrides both keys)
+

@@ -170,6 +170,21 @@ async function main(): Promise<void> {
     }
   }
 
+  // Attach the Mini App "控制台" menu button on each bot. The same URL serves
+  // every bot: the server tells them apart by which token signed initData.
+  // Non-fatal — a bad URL (e.g. not HTTPS) only costs the menu button.
+  if (config.miniapp.enabled && config.miniapp.baseUrl) {
+    const appUrl = `${config.miniapp.baseUrl}/app`;
+    for (const bot of botInstances) {
+      try {
+        await bot.api.setChatMenuButton({ menu_button: { type: "web_app", text: "控制台", web_app: { url: appUrl } } });
+        logger.info({ url: appUrl }, "registered Mini App menu button");
+      } catch (err) {
+        logger.warn({ err: String(err) }, "failed to register Mini App menu button");
+      }
+    }
+  }
+
   // If this process was restarted via Telegram, tell the originating chat the
   // bot is back up. The old instance died before it could confirm, so the id is
   // carried here via COBOT_NOTIFY_CID (set by runBotCtl on /restart). Must run

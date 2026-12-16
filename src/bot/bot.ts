@@ -10,6 +10,7 @@ import { dialogManager } from "./dialog.js";
 import {
   handleStart,
   handleHelp,
+  handleApp,
   handleProjects,
   handleProject,
   handleProjectCallback,
@@ -86,6 +87,7 @@ export function createBot(
 
   bot.command("start", (ctx) => handleStart(ctx));
   bot.command("help", (ctx) => handleHelp(ctx));
+  bot.command("app", (ctx) => handleApp(ctx, config));
   bot.command("projects", (ctx) => handleProjects(ctx, config, scopedStore));
   bot.command("project", (ctx) => handleProject(ctx, config, scopedStore));
   bot.callbackQuery(/^proj:/, (ctx) => handleProjectCallback(ctx, config, scopedStore));

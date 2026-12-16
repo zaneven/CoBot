@@ -229,6 +229,7 @@ Each Telegram chat binds to **one whitelisted project directory**. Every prompt 
 | Command | Description |
 | :--- | :--- |
 | `/start` | Welcome + command list |
+| `/app` | Open the Mini App console (needs `miniapp.baseUrl`) |
 | `/engine [claude\|opencode\|agy\|dsh\|default]` | Switch the chat's engine (button picker; `default` follows `backend`) |
 | `/models [<id>\|off]` | Pick the model — button picker, per chat & engine (live-discovered from the CLI + config list) |
 | `/projects` | List projects (tap to switch); `➕ 新建项目` at bottom |
@@ -393,6 +394,22 @@ CoBot is a headless agent with **local code-execution power**, so it ships guard
 ## Web admin console
 
 A built-in dashboard ships with CoBot (`admin.enabled: true`) at `http://127.0.0.1:8085`. Authenticate with the `admin.apiKey` bearer token. It gives you:
+
+> The dashboard and `/admin/api/*` accept connections from this machine only (loopback); any other origin gets `403`.
+
+### Telegram Mini App console (mobile)
+
+The same server also hosts a mobile console you open from inside Telegram — a **控制台** menu button next to the composer, or the `/app` command. It shows the current project / engine / model / session, running tasks with their live trace, the queue, and lets you switch project, engine, model and session. Every request is authenticated with Telegram's signed `initData`, so only users in `allowedUsers` can reach it and each user only ever sees their own chat.
+
+To enable it, give CoBot a **public HTTPS** address that forwards `/app` and `/miniapp/*` to the admin port (for example through `cloudflared`), then set:
+
+```yaml
+miniapp:
+  enabled: true
+  baseUrl: https://cobot.example.com   # no trailing slash
+```
+
+`COBOT_MINIAPP_URL` overrides both keys and implies `enabled: true`. The Mini App shares the admin port, so `admin.enabled` must stay `true` (the `apiKey` is not used by it). Forward only `/app` and `/miniapp/*` — see [docs/commands.md](docs/commands.md) for `/app`.
 
 - **Overview** — uptime, active tasks, total tasks & success rate, cumulative cost & tokens, 7-day trend, tool-usage breakdown, engine/model split
 - **Tasks & audit** — full history with cost, duration, status, prompt replay, and a Bot column

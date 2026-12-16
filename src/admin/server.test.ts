@@ -48,6 +48,7 @@ function makeConfig(port: number): Config {
     devRoots: [],
     telegram: { maxEditChars: 3500, pollTimeout: 30, flushMs: 900 },
     hermes: { enabled: false },
+    miniapp: { enabled: false },
     logLevel: "info",
   };
 }

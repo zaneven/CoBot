@@ -169,6 +169,9 @@ export interface Config {
   agy: AGyConfig;
   dsh: DshConfig;
   admin: AdminConfig;
+  /** Telegram Mini App entry (menu button + /app). Disabled unless a public
+   *  HTTPS `baseUrl` is configured or COBOT_MINIAPP_URL is set. */
+  miniapp: { enabled: boolean; baseUrl?: string };
   dbPath: string;
   projects: string[];
   /** Dev root directories whose immediate subdirectories are switchable projects. */
@@ -245,6 +248,9 @@ export interface YamlConfig {
   hermes?: { enabled?: boolean; apiUrl?: string; apiKey?: string };
   approval?: { mode?: ApprovalMode; skipTools?: string[]; timeoutMs?: number; timeoutAction?: "allow" | "deny" };
   admin?: { enabled?: boolean; host?: string; port?: number; authEnabled?: boolean; apiKey?: string };
+  /** Telegram Mini App: when `baseUrl` is set (or env COBOT_MINIAPP_URL is),
+   *  the bot gets a "控制台" menu button and the /app command. */
+  miniapp?: { enabled?: boolean; baseUrl?: string };
 }
 
 export function readRawYamlContent(configPath = resolve(process.cwd(), "config.yaml")): string {
@@ -625,6 +631,14 @@ export function loadConfig(configPath = resolve(process.cwd(), "config.yaml")): 
     agy,
     dsh,
     admin,
+    miniapp: (() => {
+      const envUrl = envStr("COBOT_MINIAPP_URL");
+      // The env var wins outright: a non-empty value both enables the Mini App
+      // and supplies its address.
+      const baseUrl = (envUrl ?? yaml.miniapp?.baseUrl ?? "").trim().replace(/\/+$/, "");
+      const enabled = envUrl ? true : (yaml.miniapp?.enabled ?? false);
+      return enabled && baseUrl ? { enabled: true, baseUrl } : { enabled: false };
+    })(),
     dbPath: process.env.COBOT_DB_PATH ?? resolve(process.cwd(), "data/cobot.db"),
     projects: (yaml.projects ?? []).map((p) => resolve(p)),
     devRoots: (yaml.devRoots ?? []).map((p) => resolve(p)),

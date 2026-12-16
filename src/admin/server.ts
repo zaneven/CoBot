@@ -7,6 +7,7 @@ import type { Store } from "../store/db.js";
 import type { Registry } from "../registry/registry.js";
 import type { CronManager } from "../scheduler/cron.js";
 import { logger, getLogLevel, setLogLevel, setLogSink } from "../util/logger.js";
+import { createMiniAppRouter, type MiniAppDeps } from "../miniapp/api.js";
 
 export class HttpError extends Error {
   constructor(public statusCode: number, message: string) {
@@ -39,6 +40,35 @@ export function appendAdminLog(msg: string): void {
   }
 }
 
+/** Loopback remote addresses: the only peers allowed to reach the admin
+ *  dashboard (`/`) and `/admin/*`. A tunnel (cloudflared) also connects from
+ *  127.0.0.1, which is why the tunnel config must ALSO restrict paths. */
+export function isLoopbackAddress(addr: string | null | undefined): boolean {
+  if (!addr) return false;
+  const a = addr.toLowerCase();
+  return a === "::1" || a === "::ffff:127.0.0.1" || /^127\.\d+\.\d+\.\d+$/.test(a);
+}
+
+/** The client IP used for rate limiting. Forwarding headers are trusted ONLY
+ *  when the direct peer is loopback (a local reverse proxy / cloudflared);
+ *  a public peer could otherwise forge them to dodge the per-IP limits. */
+export function resolveClientIp(req: {
+  headers: IncomingMessage["headers"];
+  socket: { remoteAddress?: string | undefined };
+}): string {
+  const remote = req.socket.remoteAddress || "127.0.0.1";
+  if (isLoopbackAddress(remote)) {
+    const cf = req.headers["cf-connecting-ip"];
+    if (typeof cf === "string" && cf.trim() !== "") return cf.trim();
+    const xForwardedFor = req.headers["x-forwarded-for"];
+    if (typeof xForwardedFor === "string") {
+      const first = (xForwardedFor.split(",")[0] || "").trim();
+      if (first) return first;
+    }
+  }
+  return remote;
+}
+
 export class AdminServer {
   private server: Server | null = null;
   private startTime = Date.now();
@@ -61,10 +91,14 @@ export class AdminServer {
   ) {
     this.registries = registries && registries.length > 0 ? registries : [registry];
     this.cronManagers = cronManagers && cronManagers.length > 0 ? cronManagers : cronManager ? [cronManager] : [];
+    this.miniappDeps = { config, store, registry: this.registries[0]!, registries: this.registries, startTime: this.startTime };
   }
 
   private registries: Registry[];
   private cronManagers: CronManager[];
+  /** Deps for the Mini App router; `config` is refreshed on every request so a
+   *  hot-reloaded config (POST /admin/api/config) takes effect there too. */
+  private miniappDeps: MiniAppDeps;
 
   /** All known bot ids (from the registries, which always exist). */
   private botIds(): string[] {
@@ -106,11 +140,7 @@ export class AdminServer {
   private rateLimits = new Map<string, { count: number; resetAt: number; failedAttempts: number; bannedUntil: number }>();
 
   private getClientIp(req: IncomingMessage): string {
-    const xForwardedFor = req.headers["x-forwarded-for"];
-    if (typeof xForwardedFor === "string" && xForwardedFor.trim() !== "") {
-      return (xForwardedFor.split(",")[0] || "").trim() || "127.0.0.1";
-    }
-    return req.socket.remoteAddress || "127.0.0.1";
+    return resolveClientIp(req);
   }
 
   private checkRateLimit(ip: string): { allowed: boolean; reason?: string } {
@@ -307,6 +337,36 @@ export class AdminServer {
     if (req.method === "OPTIONS") {
       res.writeHead(204);
       res.end();
+      return;
+    }
+
+    // Mini App page + API. Public by design (the tunnel is restricted to these
+    // paths, and the API authenticates every request with signed Telegram
+    // initData), so they must be matched BEFORE the loopback-only guard below.
+    if (pathname === "/app" || pathname === "/app/") {
+      return this.serveMiniAppHtml(res);
+    }
+    if (pathname === "/miniapp/" || pathname.startsWith("/miniapp/")) {
+      const rateCheck = this.checkRateLimit(this.getClientIp(req));
+      if (!rateCheck.allowed) {
+        res.writeHead(429, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: rateCheck.reason }));
+        return;
+      }
+      this.miniappDeps.config = this.config;
+      const handled = await createMiniAppRouter(this.miniappDeps).handle(req, res, url);
+      if (!handled) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Not Found" }));
+      }
+      return;
+    }
+
+    // Everything else (dashboard + /admin/api/*) is reachable from this
+    // machine only.
+    if (!isLoopbackAddress(req.socket.remoteAddress)) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "forbidden: admin is loopback-only" }));
       return;
     }
 
@@ -711,6 +771,20 @@ export class AdminServer {
         if (!aborted) reject(err);
       });
     });
+  }
+
+  /** The Telegram Mini App page. Re-read from disk on every request (like the
+   *  admin SPA) so the frontend can be edited without restarting the process —
+   *  which matters because a restart sweeps running tasks to "aborted". */
+  private serveMiniAppHtml(res: ServerResponse): void {
+    const htmlPath = resolve(process.cwd(), "src/admin/web/app.html");
+    if (existsSync(htmlPath)) {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(readFileSync(htmlPath, "utf8"));
+    } else {
+      res.writeHead(500, { "Content-Type": "text/html; charset=utf-8" });
+      res.end("<h1>CoBot 控制台</h1><p>Mini App 页面缺失：src/admin/web/app.html 不存在。</p>");
+    }
   }
 
   private serveStaticHtml(res: ServerResponse): void {

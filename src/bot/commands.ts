@@ -27,6 +27,7 @@ export interface BotCommandDef {
 
 export const BOT_COMMANDS: readonly BotCommandDef[] = [
   { command: "start", usage: "/start", description: "show the welcome / command list" },
+  { command: "app", usage: "/app", description: "打开控制台（Telegram Mini App）" },
   { command: "engine", usage: "/engine [claude|opencode|agy|dsh|default]", description: "切换引擎（claude/agy/opencode/dsh）" },
   { command: "models", usage: "/models [<id>|off]", description: "切换模型（按钮选本机可用）" },
   { command: "projects", usage: "/projects", description: "list dev-root projects (tap to switch)" },
@@ -91,6 +92,17 @@ export async function handleStart(ctx: Context): Promise<void> {
 
 export async function handleHelp(ctx: Context): Promise<void> {
   await ctx.reply(HELP, { reply_markup: buildActionKeyboard() });
+}
+
+/** /app - open the Telegram Mini App console. */
+export async function handleApp(ctx: Context, config: Config): Promise<void> {
+  if (!config.miniapp?.enabled || !config.miniapp.baseUrl) {
+    await ctx.reply("未启用：在 config.yaml 的 miniapp.baseUrl 配置公网地址（如 https://cobot.example.com）后重启");
+    return;
+  }
+  await ctx.reply("📱 控制台", {
+    reply_markup: new InlineKeyboard().webApp("📱 打开控制台", `${config.miniapp.baseUrl}/app`),
+  });
 }
 
 /** Human-readable elapsed time for /version: 42s · 17m · 3h12m · 2d5h. */

@@ -226,6 +226,7 @@ cobot status    # 进程、代理、最近日志
 | 命令 | 说明 |
 | :--- | :--- |
 | `/start` | 欢迎语 + 命令列表 |
+| `/app` | 打开控制台（Telegram Mini App，需配置 `miniapp.baseUrl`） |
 | `/engine [claude\|opencode\|agy\|dsh\|default]` | 切换本 chat 的引擎（按钮选择；`default` 跟随 `backend`） |
 | `/models [<id>\|off]` | 选择模型——按钮选择，按 chat + 引擎生效（实时从 CLI 发现 + 配置列表合并） |
 | `/projects` | 列出项目（点击切换）；底部 `➕ 新建项目` |
@@ -389,6 +390,22 @@ CoBot 是一个拥有**本地代码执行能力**的无值守 Agent，因此自�
 ## Web 管理控制台
 
 CoBot 自带一个仪表盘（`admin.enabled: true`），地址 `http://127.0.0.1:8085`，用 `admin.apiKey` bearer token 鉴权。提供：
+
+> 仪表盘与 `/admin/api/*` 只接受本机（环回地址）连接，其它来源一律 `403`。
+
+### Telegram Mini App 控制台（手机端）
+
+同一个服务端口还承载一个在 Telegram 内打开的移动端控制台：输入框旁的 **控制台** 菜单按钮，或 `/app` 命令。它展示当前项目 / 引擎 / 模型 / 会话、运行中的任务及其实时执行流、队列，并可切换项目、引擎、模型与会话。每个请求都用 Telegram 签名的 `initData` 鉴权——只有 `allowedUsers` 里的用户能访问，且每个用户只能看到自己的会话。
+
+启用方式：给 CoBot 一个**公网 HTTPS** 地址，把 `/app` 与 `/miniapp/*` 转发到管理端口（例如经 `cloudflared`），然后配置：
+
+```yaml
+miniapp:
+  enabled: true
+  baseUrl: https://cobot.example.com   # 末尾不要带斜杠
+```
+
+`COBOT_MINIAPP_URL` 会覆盖以上两项并视为 `enabled: true`。Mini App 与管理台共用端口，因此 `admin.enabled` 必须保持 `true`（它不使用 `apiKey`）。公网只转发 `/app` 与 `/miniapp/*` 两个路径。
 
 - **概览大盘** —— 在线时长、活跃任务、累计任务数与成功率、累计成本与 Token、近 7 天走势、工具用量榜、引擎/模型分布
 - **任务与审计** —— 完整历史，含成本、耗时、状态、prompt 回放，以及 Bot 列
