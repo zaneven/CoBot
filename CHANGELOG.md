@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Mini App「会话摘要」: a turn's reply is no longer cut at 1500 characters (the limit is now 50 000, `truncated` stays as the last resort), and the reply and the `text` events of a trace are shown as Markdown (headings, emphasis, lists, code blocks, tables, quotes, links) by a small renderer written into the console page — no library, the text is HTML-escaped before anything else, and only `http(s)` links become links. A long prompt in the summary is shown in full when its title is tapped.
+
 ## [0.3.1] - 2026-12-17
 
 ### Added

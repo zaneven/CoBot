@@ -675,11 +675,11 @@ test("miniapp api: GET /summary keeps only the text replies of a session's lates
     // A turn with tool activity but no text at all → an empty reply.
     store.insertAudit(auditRow("sum2", { sessionId: sid, prompt: "turn two", startedAt: 3000, endedAt: 4000 }), "default");
     store.insertTraceEvents("sum2", [ev("tool", { name: "Read" }), ev("text", { nope: 1 })]);
-    // A long reply is cut at 1500 chars plus the ellipsis.
+    // A long reply is cut at the limit (50 000 chars) plus the ellipsis; one exactly at the limit is kept.
     store.insertAudit(auditRow("sum3", { sessionId: sid, prompt: "turn three", startedAt: 5000, endedAt: 6000 }), "default");
-    store.insertTraceEvents("sum3", [ev("text", { content: "x".repeat(2000) })]);
+    store.insertTraceEvents("sum3", [ev("text", { content: "x".repeat(50_001) })]);
     store.insertAudit(auditRow("sum4", { sessionId: sid, prompt: "turn four", startedAt: 7000, endedAt: 8000 }), "default");
-    store.insertTraceEvents("sum4", [ev("text", { content: "y".repeat(1500) })]);
+    store.insertTraceEvents("sum4", [ev("text", { content: "y".repeat(50_000) })]);
     // Other sessions and sessionless rows never leak into the summary.
     store.insertAudit(auditRow("sum-other", { sessionId: "s-other", prompt: "other", startedAt: 9000 }), "default");
     store.insertTraceEvents("sum-other", [ev("text", { content: "OTHER_SESSION_TEXT" })]);
@@ -702,10 +702,10 @@ test("miniapp api: GET /summary keeps only the text replies of a session's lates
     }
     assert.equal(t2.reply, "");
     assert.equal(t2.truncated, false);
-    assert.equal(t3.reply.length, 1501);
+    assert.equal(t3.reply.length, 50_001);
     assert.ok(t3.reply.endsWith("…"));
     assert.equal(t3.truncated, true);
-    assert.equal(t4.reply.length, 1500);
+    assert.equal(t4.reply.length, 50_000);
     assert.equal(t4.truncated, false);
 
     // The limit keeps the newest turns, still oldest first; it is clamped, not rejected.
@@ -731,7 +731,7 @@ test("miniapp api: GET /summary reads the engine transcript when there is one an
   let transcripts = new Map<string, TranscriptTurn[] | null>();
   const readTranscript: NonNullable<MiniAppDeps["readTranscript"]> = (sessionId, opts) => {
     assert.ok(["s-audit", SID].includes(sessionId), "only sessions that are asked for are read");
-    assert.equal(opts.maxReplyChars, 1500);
+    assert.equal(opts.maxReplyChars, 50_000);
     const turns = transcripts.get(sessionId);
     return turns ? turns.slice(-opts.maxTurns) : null;
   };

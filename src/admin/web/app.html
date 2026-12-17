@@ -200,6 +200,10 @@
   .trace .thinking { color: var(--hint); font-style: italic; }
   .trace .tool { font-family: var(--font-mono); font-size: 12px; }
   .trace .toolResult { color: var(--hint); font-size: 12px; }
+  /* A text event: the tag, then the reply text as Markdown beside it. */
+  .trace .ev.ev-text { display: flex; align-items: flex-start; gap: 2px; white-space: normal; }
+  .trace .ev.ev-text > .tag { flex: none; margin-top: 1px; }
+  .trace .ev.ev-text > .md { flex: 1; min-width: 0; }
 
   textarea {
     min-height: 88px; resize: none;
@@ -281,9 +285,36 @@
   .turn .item .title .st { margin-right: 8px; }
   .turn .meta { margin-top: 2px; font-variant-numeric: tabular-nums; }
   .turn .trace { padding-left: 12px; padding-right: 12px; }
-  /* session summary: the plain text reply of a turn */
+  /* session summary: the text reply of a turn */
   .turn .sum-text { margin-top: 8px; font-size: 15px; line-height: 23px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .turn .sum-note { margin-top: 4px; font-size: 12px; line-height: 18px; color: var(--hint); }
+  .turn .title.prompt-toggle { cursor: pointer; }
+  /* Markdown text (mdToHtml): the summary reply, and text events in a trace.
+     .md resets the pre-wrap of .sum-text / .trace .ev: only code keeps its whitespace. */
+  .md { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .turn .sum-text.md { white-space: normal; }
+  .md p { margin: 0 0 8px; white-space: normal; }
+  .md > :first-child { margin-top: 0; }
+  .md > :last-child { margin-bottom: 0; }
+  .md h1, .md h2, .md h3, .md h4 { margin: 14px 0 6px; font-size: 16px; line-height: 22px; font-weight: 600; white-space: normal; }
+  .md h1 { font-size: 18px; line-height: 24px; }
+  .md ul, .md ol { margin: 4px 0 8px; padding-left: 22px; white-space: normal; }
+  .md li { margin: 2px 0; }
+  .md li > ul, .md li > ol { margin: 2px 0; }
+  .md blockquote { margin: 8px 0; padding: 2px 0 2px 10px; border-left: 3px solid var(--hint); color: var(--hint); white-space: normal; }
+  .md code { font-family: var(--font-mono); font-size: 0.92em; padding: 1px 5px; border-radius: 5px; background: var(--secondary-bg); white-space: pre-wrap; }
+  .md .codeblock { margin: 8px 0; }
+  .md .codeblock .lang { display: inline-block; margin-bottom: 2px; font-family: var(--font-mono); font-size: 11px; line-height: 16px; padding: 0 5px; border-radius: 4px; background: var(--secondary-bg); color: var(--hint); }
+  .md pre { margin: 0; padding: 8px 10px; border-radius: 10px; background: var(--secondary-bg); white-space: pre; overflow-x: auto; overflow-wrap: normal; word-break: normal; }
+  .md pre code { padding: 0; border-radius: 0; background: transparent; font-size: 12.5px; }
+  .md a { color: var(--link); overflow-wrap: anywhere; }
+  .md hr { margin: 10px 0; border: 0; border-top: 1px solid var(--line); }
+  /* A table scrolls sideways inside its box instead of squeezing its columns. */
+  .md .md-table { margin: 8px 0; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .md table { border-collapse: collapse; width: 100%; font-size: 14px; line-height: 20px; }
+  /* min-width keeps columns readable: past a few columns the table widens and the box scrolls. */
+  .md th, .md td { padding: 6px 8px; min-width: 88px; border: 1px solid var(--line-strong); vertical-align: top; text-align: left; white-space: normal; overflow-wrap: break-word; }
+  .md thead th { background: var(--secondary-bg); font-weight: 600; }
   .turn > button.btn.secondary { min-height: 40px; font-size: 14px; font-weight: 400; }
   .turn > button.btn.secondary .chev { display: inline-flex; }
   .turn > button.btn.secondary .chev .ic { transform: rotate(90deg); transition: transform .15s; }
@@ -860,11 +891,184 @@ function traceEventHtml(ev) {
   const body = typeof data === "string" ? data : JSON.stringify(data);
   const cls = type === "thinking" ? "thinking" : type === "tool" || type === "toolResult" ? type : "";
   const tag = type === "status" ? "" : '<span class="tag">' + type + "</span>";
+  if (type === "text") {
+    // The reply text, whole, as Markdown.
+    return '<div class="ev ev-text"><span class="tag">text</span><div class="md">' + mdToHtml(body) + "</div></div>";
+  }
   return '<div class="ev ' + cls + '">' + tag + escapeHtml(truncate(body, 2000)) + "</div>";
 }
 function truncate(s, n) { return s.length > n ? s.slice(0, n) + "…" : s; }
 function escapeHtml(s) {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// ── Markdown → HTML (written here: no library, nothing loaded) ──────────
+// The source is HTML-escaped before any Markdown is read, and every tag in
+// the output is made by these functions, so text such as <script> or an
+// on*= attribute can only ever show as text.
+
+// Nothing that must not be read as Markdown (code, links) is held here until
+// the end: the text gets a \u0000N\u0000 token in its place.
+function mdInline(text, stash) {
+  return text
+    .replace(/(`+)([\s\S]*?)\1/g, (m, ticks, code) => code ? stash("<code>" + code + "</code>") : m)
+    // [label](url): only http(s) becomes a link; any other scheme stays as plain text.
+    .replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (m, label, url) => /^https?:\/\//i.test(url)
+      ? stash('<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + "</a>")
+      : m)
+    // A bare URL in the text.
+    .replace(/(^|[\s([{])(https?:\/\/[^\s\u0000<>"'`]+)/gi, (m, before, url) => {
+      const link = url.replace(/[.,;:!?)\]]+$/, "");
+      return link.length < 12 ? m : before + stash('<a href="' + link + '" target="_blank" rel="noopener noreferrer">' + link + "</a>");
+    })
+    .replace(/\*\*\*(?=\S)([\s\S]*?\S)\*\*\*/g, "<strong><em>$1</em></strong>")
+    .replace(/(^|[^\w])___(?=\S)([\s\S]*?\S)___(?!\w)/g, "$1<strong><em>$2</em></strong>")
+    .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^\w])__(?=\S)([\s\S]*?\S)__(?!\w)/g, "$1<strong>$2</strong>")
+    // For _x_ and __x__ the marks must not touch a letter or digit, so snake_case stays as it is.
+    .replace(/(^|[^\w])\*(?=\S)([\s\S]*?\S)\*(?!\w)/g, "$1<em>$2</em>")
+    .replace(/(^|[^\w])_(?=\S)([\s\S]*?\S)_(?!\w)/g, "$1<em>$2</em>")
+    .replace(/~~(?=\S)([\s\S]*?\S)~~/g, "<del>$1</del>")
+    // A single line break inside a paragraph is a line break on screen.
+    .replace(/\n/g, "<br>");
+}
+
+function mdList(items, stash) {
+  const first = items[0];
+  const base = first.indent;
+  let html = first.ordered ? (first.num > 1 ? '<ol start="' + first.num + '">' : "<ol>") : "<ul>";
+  for (let i = 0; i < items.length;) {
+    const item = items[i];
+    const nested = [];
+    let j = i + 1;
+    while (j < items.length && items[j].indent > base) { nested.push(items[j]); j++; }
+    html += "<li>" + mdInline(item.text.join("\n"), stash) + (nested.length ? mdList(nested, stash) : "") + "</li>";
+    i = j;
+  }
+  return html + (first.ordered ? "</ol>" : "</ul>");
+}
+
+const MD_FENCE = /^ {0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/;
+const MD_HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*$/;
+const MD_RULE = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+// The text is HTML-escaped by then, so a quote mark is &gt;.
+const MD_QUOTE = /^ {0,3}(?:>|&gt;)/;
+const MD_ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
+// One row of a table: the cells between the | signs. A row that starts or
+// ends with a | makes an empty cell there, which is dropped. A \| is a | that
+// is written, not a split; so is a | inside `code` (held in the stash first).
+function mdRowCells(line, stash) {
+  let text = line;
+  if (stash) text = text.replace(/(`+)([\s\S]*?)\1/g, (m, ticks, code) => code ? stash("<code>" + code + "</code>") : m);
+  const cells = text.replace(/\\\|/g, "&#124;").split("|");
+  if (cells.length > 1 && cells[0].trim() === "") cells.shift();
+  if (cells.length > 1 && cells[cells.length - 1].trim() === "") cells.pop();
+  return cells.map((c) => c.trim());
+}
+
+// A table starts at lines[i] when that line holds a |, is not the start of
+// another block, and the next line is the row of --- | :---: | ---:. Gives
+// the text-align of every column ("" for none), or null when there is no
+// table here.
+function mdTableAlign(lines, i) {
+  const sep = lines[i + 1];
+  if (!sep || mdIsBlockStart(lines[i]) || !lines[i].includes("|") || !sep.includes("|")) return null;
+  const cells = mdRowCells(sep, null);
+  if (!cells.length || cells.some((c) => !/^:?-+:?$/.test(c))) return null;
+  return cells.map((c) => (c.startsWith(":") ? (c.endsWith(":") ? "center" : "") : (c.endsWith(":") ? "right" : "")));
+}
+
+// The --- row sets the number of columns: a row with fewer cells gets empty
+// ones, a row with more loses the rest.
+function mdTable(head, rows, aligns, stash) {
+  const attr = (a) => (a ? ' style="text-align:' + a + '"' : "");
+  const row = (cells, tag) => {
+    const out = [];
+    for (let k = 0; k < aligns.length; k++) out.push("<" + tag + attr(aligns[k]) + ">" + mdInline(cells[k] || "", stash) + "</" + tag + ">");
+    return "<tr>" + out.join("") + "</tr>";
+  };
+  return '<div class="md-table"><table><thead>' + row(mdRowCells(head, stash), "th") + "</thead><tbody>" +
+    rows.map((r) => row(mdRowCells(r, stash), "td")).join("") + "</tbody></table></div>";
+}
+
+function mdIsBlockStart(line) {
+  return MD_FENCE.test(line) || MD_HEADING.test(line) || MD_RULE.test(line) || MD_QUOTE.test(line) || MD_ITEM.test(line);
+}
+
+// `text` is HTML-escaped Markdown. Blocks: fenced code, headings, rules,
+// quotes, lists (one item per line, indented items nest), pipe tables.
+function mdBlocks(text, stash) {
+  const lines = text.split("\n");
+  let html = "";
+  let para = [];
+  const flush = () => {
+    if (para.length) html += "<p>" + mdInline(para.join("\n"), stash) + "</p>";
+    para = [];
+  };
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i];
+    if (line.trim() === "") { flush(); i++; continue; }
+    const table = mdTableAlign(lines, i);
+    if (!table && !mdIsBlockStart(line)) { para.push(line); i++; continue; }
+    flush();
+    if (table) {
+      // The table goes on until an empty line or the start of another block.
+      const rows = [];
+      for (i += 2; i < lines.length && lines[i].trim() !== "" && lines[i].includes("|") && !mdIsBlockStart(lines[i]); i++) rows.push(lines[i]);
+      html += mdTable(line, rows, table, stash);
+      continue;
+    }
+    const fence = MD_FENCE.exec(line);
+    const heading = MD_HEADING.exec(line);
+    const item = MD_ITEM.exec(line);
+    if (fence) {
+      // The code goes out as it is: nothing in it is read as Markdown.
+      const close = new RegExp("^ {0,3}\\" + fence[1][0] + "{" + fence[1].length + ",}\\s*$");
+      const code = [];
+      for (i++; i < lines.length && !close.test(lines[i]); i++) code.push(lines[i]);
+      i++;
+      html += stash('<div class="codeblock">' + (fence[2] ? '<span class="lang">' + fence[2] + "</span>" : "") +
+        "<pre><code>" + code.join("\n") + "</code></pre></div>");
+    } else if (heading && heading[2].replace(/\s+#+\s*$/, "").trim()) {
+      // The four sizes styled; deeper levels share the smallest one.
+      const level = Math.min(heading[1].length, 4);
+      html += "<h" + level + ">" + mdInline(heading[2].replace(/\s+#+\s*$/, ""), stash) + "</h" + level + ">";
+      i++;
+    } else if (MD_RULE.test(line)) {
+      html += "<hr>";
+      i++;
+    } else if (MD_QUOTE.test(line)) {
+      const quoted = [];
+      while (i < lines.length && MD_QUOTE.test(lines[i])) { quoted.push(lines[i].replace(/^ {0,3}(?:>|&gt;)\s?/, "")); i++; }
+      html += "<blockquote>" + mdBlocks(quoted.join("\n"), stash) + "</blockquote>";
+    } else if (item) {
+      const items = [];
+      for (; i < lines.length; i++) {
+        const m = MD_ITEM.exec(lines[i]);
+        if (m) items.push({ indent: m[1].length, ordered: /\d/.test(m[2]), num: parseInt(m[2], 10), text: [m[3]] });
+        // A text line under an item continues that item.
+        else if (lines[i].trim() !== "" && !mdIsBlockStart(lines[i]) && items.length) items[items.length - 1].text.push(lines[i].trim());
+        else break;
+      }
+      html += mdList(items, stash);
+    } else {
+      para.push(line);
+      i++;
+    }
+  }
+  flush();
+  return html;
+}
+
+// Markdown text → HTML. Anything that is not a non-empty string gives "".
+function mdToHtml(src) {
+  if (typeof src !== "string" || !src) return "";
+  const slots = [];
+  const stash = (html) => { slots.push(html); return "\u0000" + (slots.length - 1) + "\u0000"; };
+  let html = mdBlocks(escapeHtml(src.replace(/\u0000/g, "").replace(/\r\n?/g, "\n")), stash);
+  // Held pieces (code, links) go back in; a piece may hold another, so repeat until none is left.
+  while (/\u0000\d+\u0000/.test(html)) html = html.replace(/\u0000(\d+)\u0000/g, (m, n) => slots[Number(n)]);
+  return html;
 }
 
 function renderTrace(el, events, label) {
@@ -1422,6 +1626,7 @@ function openConversation(sessionId) { cvSession = sessionId; loadConversations(
 function closeConversation() { cvSession = null; loadConversations(); }
 
 // ── session summary: prompts and text replies only ─────────────────────
+const PROMPT_CHARS = 120;
 
 function renderSummary(sessionId, d) {
   set("sumTitle", "会话摘要 · " + short(sessionId, 8));
@@ -1450,14 +1655,40 @@ function renderSummary(sessionId, d) {
     if (DATA_ST.has(t.status)) card.dataset.status = t.status;
     // A turn the Bot did not start has no time, engine or model to show.
     const facts = [t.startedAt ? relTime(t.startedAt) : "", t.engine, t.model].filter(Boolean).join(" · ");
-    card.innerHTML = '<div class="item"><div class="title">' + (t.status ? statusBadge(t.status) : "") +
-      escapeHtml(truncate(t.prompt || "(无提示词)", 120)) + "</div>" +
-      '<div class="meta">' + escapeHtml(facts) + "</div></div>";
+    const item = document.createElement("div");
+    item.className = "item";
+    const title = document.createElement("div");
+    title.className = "title";
+    title.innerHTML = t.status ? statusBadge(t.status) : "";
+    // A long prompt is shown cut short; tapping the title shows all of it and back.
+    const prompt = t.prompt || "(无提示词)";
+    const long = prompt.length > PROMPT_CHARS;
+    title.appendChild(document.createTextNode(long ? truncate(prompt, PROMPT_CHARS) : prompt));
+    if (long) {
+      title.classList.add("prompt-toggle");
+      title.tabIndex = 0;
+      title.setAttribute("role", "button");
+      title.setAttribute("aria-expanded", "false");
+      const toggle = () => {
+        const full = title.getAttribute("aria-expanded") !== "true";
+        title.lastChild.nodeValue = full ? prompt : truncate(prompt, PROMPT_CHARS);
+        title.setAttribute("aria-expanded", String(full));
+      };
+      title.addEventListener("click", toggle);
+      title.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); }
+      });
+    }
+    item.appendChild(title);
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = facts;
+    item.appendChild(meta);
+    card.appendChild(item);
     const body = document.createElement("div");
     if (t.reply) {
-      // Text, not HTML: the reply is shown as-is.
-      body.className = "sum-text";
-      body.textContent = t.reply;
+      body.className = "sum-text md";
+      body.innerHTML = mdToHtml(t.reply);
     } else {
       body.className = "sum-note";
       body.textContent = "这一轮没有文字回复";

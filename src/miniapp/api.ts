@@ -63,7 +63,7 @@ const CONVERSATION_PROMPT_CHARS = 80;
 const DEFAULT_SUMMARY_TURNS = 8;
 const MAX_SUMMARY_TURNS = 20;
 /** Longest text reply kept per turn in `GET /summary`. */
-const SUMMARY_REPLY_CHARS = 1500;
+const SUMMARY_REPLY_CHARS = 50_000;
 const DEFAULT_USAGE_DAYS = 7;
 const MAX_USAGE_DAYS = 90;
 const ENGINES: readonly EngineBackend[] = ["claude", "opencode", "agy", "dsh"];
