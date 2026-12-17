@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
@@ -110,6 +111,69 @@ test("docs gate: every top-level key in config.example.yaml appears in README.md
     `config.example.yaml declares top-level keys missing from README.md: ${missing.join(", ")}.\n` +
       `Document each in the "Configuration" section of README.md (and mention env overrides if any),\n` +
       `or add it to CONFIG_KEY_EXEMPT in this file with a comment explaining why it is internal-only.`,
+  );
+});
+
+// ── 4) code changed since the last release → CHANGELOG [Unreleased] has entries ──
+
+/** Paths whose changes must be recorded in the changelog. Docs, CI and the
+ *  changelog itself are excluded so a docs-only change never trips the gate. */
+const CODE_PATH_RE = /^(src\/|scripts\/|package\.json$)/;
+
+/** Run a read-only git command at the repo root; returns trimmed stdout, or
+ *  `null` when git cannot answer (no such tag, not a repo, git not installed). */
+function gitText(args: string[]): string | null {
+  try {
+    return execFileSync("git", ["-C", ROOT, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  } catch {
+    return null;
+  }
+}
+
+/** The substantive lines of CHANGELOG.md's `## [Unreleased]` section (up to the
+ *  next `## [` heading). `### Added`-style sub-headings, HTML comments and
+ *  blank lines are dropped, so an empty result means "nothing recorded yet".
+ *  Accepts `## [Unreleased]` with or without a trailing date, and CRLF files. */
+function unreleasedLines(changelog: string): string[] {
+  const lines = changelog.replace(/\r\n/g, "\n").split("\n");
+  const start = lines.findIndex((l) => /^##\s*\[Unreleased\](?:\s*[-–—].*)?\s*$/.test(l));
+  if (start < 0) return [];
+  const body: string[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (/^##\s*\[/.test(line)) break;
+    body.push(line);
+  }
+  return body
+    .join("\n")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "" && !/^###\s/.test(l));
+}
+
+test("docs gate: code changed since the last release tag → CHANGELOG [Unreleased] has entries", (t) => {
+  // Work tree vs. the previous `v*` tag, so committed AND uncommitted changes count.
+  const tag = gitText(["describe", "--tags", "--abbrev=0", "--match", "v*"]);
+  if (tag === null) {
+    t.skip("no release tag v* yet");
+    return;
+  }
+  const changed = (gitText(["diff", "--name-only", tag]) ?? "").split("\n").filter(Boolean);
+  // Brand-new files that were never `git add`ed are invisible to `diff`, so
+  // list them separately (tracked-and-deleted paths are already in `changed`).
+  const untracked = (gitText(["ls-files", "--others", "--exclude-standard"]) ?? "").split("\n").filter(Boolean);
+  const codeFiles = [...new Set([...changed, ...untracked])].filter((f) => CODE_PATH_RE.test(f));
+  if (codeFiles.length === 0) return;
+
+  const hasEntries = unreleasedLines(read("CHANGELOG.md")).length > 0;
+  const shown = codeFiles.slice(0, 10).map((f) => `  • ${f}`);
+  const more = codeFiles.length > 10 ? `\n  … and ${codeFiles.length - 10} more` : "";
+  assert.ok(
+    hasEntries,
+    `CHANGELOG.md has no entries under \`## [Unreleased]\`, but code changed since ${tag}:\n` +
+      `${shown.join("\n")}${more}\n` +
+      `Record the change under \`## [Unreleased]\` with a \`### Added\` / \`### Changed\` / \`### Fixed\` entry.\n` +
+      `If this is ready to ship, cut a release instead: \`npm run release -- patch|minor|major\` (AGENTS.md §9.3).`,
   );
 });
 

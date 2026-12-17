@@ -197,7 +197,7 @@ git push                                             → fatal: could not read U
 
 | 改动类型 | 同一提交内必须完成 |
 | :--- | :--- |
-| **改行为 / 加功能** | 更新 `CHANGELOG.md`：在 `## [Unreleased]` 或当前版本小节下记录 Added / Changed / Fixed。 |
+| **改行为 / 加功能** | 更新 `CHANGELOG.md`：在 `## [Unreleased]` 或当前版本小节下记录 Added / Changed / Fixed。本条由 `npm run docs:check` 强制：上一个 `v*` tag 之后改过 `src/`、`scripts/` 或 `package.json`，而 `CHANGELOG.md` 的 `## [Unreleased]` 是空的，门禁直接 FAIL（已提交和未提交的改动都算）。 |
 | **新增 / 修改 / 删除命令** | 同步 `README.md` 的命令表 **和** `docs/commands.md`。`src/bot/commands.ts` 的 `BOT_COMMANDS` 是唯一真源，门禁从它解析出全部 `command: "xxx"` 并要求两份文档都出现 `/<name>`。 |
 | **新增 / 重命名配置键** | 同步 `config.example.yaml` 与 `README.md` 的 Configuration 段。门禁要求 `config.example.yaml` 的每个**顶层键**都能在 `README.md` 中找到；若确有内部专用键，必须在 `src/docs/consistency.test.ts` 的 `CONFIG_KEY_EXEMPT` 白名单里加一行并注明豁免理由（白名单越短越好）。 |
 | **发布版本** | 见 9.3。`package.json` 的 `version`、`CHANGELOG.md` 的 `## [X.Y.Z]` 小节、git tag `vX.Y.Z` **三者必须一致**。 |
@@ -230,5 +230,5 @@ npm run release -- patch   # 或 minor / major
 
 ### 9.4 CI
 
-`.github/workflows/ci.yml` 在 `ubuntu-latest` / Node 22 上跑 `npm ci` → `npm run rebuild:native` → `npm run typecheck` → `npm test`，即文档门禁与全量测试在每次 push / PR 到 `main` 时都会执行。
+`.github/workflows/ci.yml` 在 `ubuntu-latest` / Node 22 上跑 `npm ci` → `npm run rebuild:native` → `npm run typecheck` → `npm test`，即文档门禁与全量测试在每次 push / PR 到 `main` 时都会执行。checkout 步骤用 `fetch-depth: 0`（完整历史 + tag），因为门禁要靠 `git describe --tags --match "v*"` 找到上一个发版 tag；默认的浅克隆（depth 1）没有 tag，这条门禁在 CI 上会被永远跳过。
 

@@ -70,7 +70,8 @@ node --import tsx --test src/config.test.ts
 | 新增 / 重命名 `/命令` | 命令与文档一致性：`BOT_COMMANDS` 里的每条命令都要在命令文档中出现 | `src/bot/commands.ts`、`docs/commands.md`、`README.md`、`README.zh-CN.md` |
 | 新增 / 重命名配置键（yaml 或 env） | 配置键一致性：`config.ts` 读取的键要与示例配置、文档对齐 | `config.example.yaml`、`README.md`、`README.zh-CN.md`、本文件 |
 | 改行为（新增能力 / 修 bug） | CHANGELOG 版本对齐：`package.json` 的 `version` 要有一个同名 CHANGELOG 小节 | `CHANGELOG.md`、`package.json` |
-| 只改文档 | `npm run docs:check` —— 命令覆盖率、CHANGELOG 版本对齐、配置键覆盖 | `README.md` 的命令表与配置段、`docs/commands.md` |
+| 改代码但没写 CHANGELOG | CHANGELOG 未记账检查：上一个 `v*` tag 之后改过 `src/`、`scripts/` 或 `package.json`，而 `## [Unreleased]` 下没有任何条目 → `npm run docs:check` FAIL（已提交和未提交的改动都算） | `CHANGELOG.md` |
+| 只改文档 | `npm run docs:check` —— 命令覆盖率、CHANGELOG 版本对齐与未记账检查、配置键覆盖 | `README.md` 的命令表与配置段、`docs/commands.md` |
 
 提交前三条命令：
 
@@ -82,6 +83,7 @@ npm run docs:check    # 文档与代码一致性门禁（命令/CHANGELOG/配置
 
 **pre-push 钩子**：仓库带 `.githooks/pre-push`（agent-kit 风格），每次 `git push` 前自动跑
 `npm run docs:check` → `npm test`，红着推不上去；需要临时绕过用 `git push --no-verify`。
+两步都通过后，钩子还会跑 `scripts/release-status.mjs` 打印一条**发版提示**（不阻塞、不影响退出码）：上一个 `v*` tag 之后有未发布的 commit，或 `CHANGELOG.md` 的 `[Unreleased]` 里有条目时，提示「该发版了」并给出建议的 `npm run release -- <patch|minor|major>`；全部已发版则不打印。也可以随时手动跑 `node scripts/release-status.mjs` 查看状态。
 钩子靠 `git config core.hooksPath .githooks` 生效 —— 新克隆的工作区要执行一次这条命令（CI 不受影响，
 CI 里的 `npm test` 已经包含同一道门禁）。
 
