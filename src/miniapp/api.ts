@@ -54,6 +54,10 @@ const RECENT_LIMIT = 20;
 /** Longest prompt accepted by `POST /prompt`. */
 const MAX_PROMPT_CHARS = 8000;
 const CONVERSATION_PROMPT_CHARS = 80;
+const DEFAULT_SUMMARY_TURNS = 8;
+const MAX_SUMMARY_TURNS = 20;
+/** Longest text reply kept per turn in `GET /summary`. */
+const SUMMARY_REPLY_CHARS = 1500;
 const DEFAULT_USAGE_DAYS = 7;
 const MAX_USAGE_DAYS = 90;
 const ENGINES: readonly EngineBackend[] = ["claude", "opencode", "agy", "dsh"];
@@ -137,6 +141,29 @@ function clampInt(raw: string | null, fallback: number, lo: number, hi: number):
   const n = Number(raw);
   if (raw === null || raw.trim() === "" || !Number.isFinite(n)) return fallback;
   return Math.min(hi, Math.max(lo, Math.trunc(n)));
+}
+
+/**
+ * The agent's text reply of one turn: the `content` of its `text` trace events, joined by a blank line.
+ * Tool calls, tool results and thinking are left out; unparsable events are skipped. The reply is cut
+ * to `maxChars` (plus "…") — `truncated` tells whether that happened.
+ */
+function textReplyOf(events: readonly { eventType: string; eventData: string }[], maxChars: number): { reply: string; truncated: boolean } {
+  const parts: string[] = [];
+  for (const ev of events) {
+    if (ev.eventType !== "text") continue;
+    try {
+      const content: unknown = (JSON.parse(ev.eventData) as { content?: unknown } | null)?.content;
+      if (typeof content === "string") {
+        const text = content.trim();
+        if (text) parts.push(text);
+      }
+    } catch { /* a damaged event is not worth failing the whole summary */ }
+  }
+  const reply = parts.join("\n\n");
+  return reply.length > maxChars
+    ? { reply: reply.slice(0, maxChars) + "…", truncated: true }
+    : { reply, truncated: false };
 }
 
 /** The tool names behind an audit row's JSON `tools` column; `[]` when unparsable. */
@@ -466,6 +493,30 @@ export function createMiniAppRouter(deps: MiniAppDeps): MiniAppRouter {
                 tools: parseTools(a.tools),
               }));
               json(res, 200, { sessionId, turns });
+            });
+            return true;
+          }
+          case "summary": {
+            await guard(req, res, url, (ctx) => {
+              const sessionId = (url.searchParams.get("sessionId") ?? "").trim();
+              if (!sessionId) throw new MiniAppHttpError(400, "missing sessionId");
+              const limit = clampInt(url.searchParams.get("limit"), DEFAULT_SUMMARY_TURNS, 1, MAX_SUMMARY_TURNS);
+              // Same scope and oldest-first order as /conversation; only the text reply is kept per turn.
+              const turns = deps.store.listAuditBySession(ctx.chatId, sessionId, limit, ctx.auth.botId).map((a) => {
+                const { reply, truncated } = textReplyOf(deps.store.getTraceEvents(a.id), SUMMARY_REPLY_CHARS);
+                return {
+                  id: a.id,
+                  prompt: a.prompt,
+                  status: a.status,
+                  engine: a.engine ?? null,
+                  model: a.model ?? null,
+                  startedAt: a.startedAt,
+                  endedAt: a.endedAt,
+                  reply,
+                  truncated,
+                };
+              });
+              json(res, 200, { sessionId, limit, turns });
             });
             return true;
           }

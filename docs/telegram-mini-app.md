@@ -233,6 +233,7 @@ bootstrap`）执行：
 | 对话记录 | `GET /miniapp/api/conversations`、`GET /miniapp/api/conversation?sessionId=&limit=` | 新 store 查询 `listConversationSessions(chatId, botId, limit)` / `listAuditBySession(chatId, sessionId, limit, botId)` / `countAuditWithoutSession`；会话 tab 加「引擎会话 / 对话记录」分段；时间线每轮带 engine/model/耗时/成本/tokens/ctx，可展开 `tasks/trace` |
 | 用量与成本 | `GET /miniapp/api/usage?days=7` | 口径 = **整 bot**（`scope: "bot"`，同 `/admin/api/stats`）；today/range/daily/byEngine/byModel/tools；总览 tab 底部卡片，今日/7天/30天切换 + 纯 CSS 柱状图，30s 节流 |
 | 定时任务 CRUD | `GET/POST /miniapp/api/cron`、`POST /miniapp/api/cron/toggle`、`POST /miniapp/api/cron/delete` | 新增 `cronFor(botId)`（接 `AdminServer.managerFor`）；add 需先绑定项目 + cron 表达式校验；toggle/delete 先做归属校验（不属于本 chat → 404）；任务 tab 底部区块（列表/启停/删除/新建） |
+| 会话摘要 | `GET /miniapp/api/summary?sessionId=&limit=`（默认 8，1..20） | 只要「用户提示词 + agent 的文字回复」：取 `listAuditBySession` 的最近 N 轮，每轮只读 `eventType === "text"` 的 trace 事件、取 `content` 拼 `"\n\n"`，`tool` / `toolResult` / `thinking` / `init` / `status` / `todos` 一律不返回；单轮上限 1500 字，超出截断并给 `truncated: true`。会话 tab 的两个列表（引擎会话 / 对话记录）每行右侧加 44×44 图标按钮 → 摘要视图（`#seSummary`，新→旧，`white-space: pre-wrap`），返回按钮与 `tg.BackButton` 回到来源分段；列表轮询在摘要视图打开时暂停（gate） |
 
 验收（2026-12-17）：
 - 门禁：`typecheck` 0 错 / `npm test` **533 pass 0 fail**（521 → +12）/ `docs:check` 4 pass

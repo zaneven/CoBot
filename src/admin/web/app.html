@@ -95,7 +95,7 @@
      them, not stacked boxes. Only "surface" things (inputs, list rows, the
      live trace) get a tinted background. */
   .card { padding: 18px 0 4px; border-top: 1px solid var(--line); margin: 0; }
-  [data-view] > .card:first-of-type, #seEngine > .card:first-child, #seHistory > .card:first-child { border-top: 0; padding-top: 6px; }
+  [data-view] > .card:first-of-type, #seEngine > .card:first-child, #seHistory > .card:first-child, #seSummary > .card:first-child { border-top: 0; padding-top: 6px; }
   .card h2 {
     display: flex; align-items: center; gap: 10px; font-size: 16px; line-height: 22px; margin: 0 0 8px; font-weight: 600; color: var(--text);
   }
@@ -144,6 +144,12 @@
   ul.list { list-style: none; margin: 0 0 10px; padding: 0; background: var(--secondary-bg); border-radius: 12px; overflow: hidden; }
   ul.list li { border-bottom: 1px solid var(--bg); }
   ul.list li:last-child { border-bottom: 0; }
+  /* A row with a summary button on the right: the main button takes the rest, the icon stays 44x44. */
+  ul.list li.with-sum { display: flex; align-items: stretch; }
+  ul.list li.with-sum > button { flex: 1; min-width: 0; }
+  ul.list li.with-sum > button.sum { flex: none; justify-content: center; width: 44px; min-height: 44px; padding: 0; color: var(--hint); }
+  ul.list li.with-sum > button.sum .ic { width: 18px; height: 18px; vertical-align: 0; }
+  ul.list li.with-sum > button.sum:active { color: var(--link); }
   ul.list button {
     display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 10px 12px 10px 14px;
     border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer;
@@ -275,6 +281,9 @@
   .turn .item .title .st { margin-right: 8px; }
   .turn .meta { margin-top: 2px; font-variant-numeric: tabular-nums; }
   .turn .trace { padding-left: 12px; padding-right: 12px; }
+  /* session summary: the plain text reply of a turn */
+  .turn .sum-text { margin-top: 8px; font-size: 15px; line-height: 23px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .turn .sum-note { margin-top: 4px; font-size: 12px; line-height: 18px; color: var(--hint); }
   .turn > button.btn.secondary { min-height: 40px; font-size: 14px; font-weight: 400; }
   .turn > button.btn.secondary .chev { display: inline-flex; }
   .turn > button.btn.secondary .chev .ic { transform: rotate(90deg); transition: transform .15s; }
@@ -477,6 +486,13 @@
           <button type="button" class="btn secondary" id="btnCvBack"><svg class="ic" aria-hidden="true"><use href="#ic-back"/></svg>返回对话列表</button>
           <h2 id="cvTitle" style="margin-top:12px">对话记录</h2>
           <div id="cvList" class="muted">加载中…</div>
+        </div>
+      </div>
+      <div id="seSummary" style="display:none">
+        <div class="card">
+          <button type="button" class="btn secondary" id="btnSumBack"><svg class="ic" aria-hidden="true"><use href="#ic-back"/></svg>返回列表</button>
+          <h2 id="sumTitle" style="margin-top:12px">会话摘要</h2>
+          <div id="sumList" class="muted">加载中…</div>
         </div>
       </div>
     </section>
@@ -1201,15 +1217,28 @@ function renderSessions(data) {
   ul.className = "list";
   for (const s of data.sessions) {
     const li = document.createElement("li");
+    li.className = "with-sum";
     const b = document.createElement("button");
     b.innerHTML = '<span class="cur">' + (s.current ? ICON("done") : "") + "</span>" +
       '<span class="main"><span class="ellipsis" style="display:block">' + escapeHtml(truncate(s.summary || "(无标题)", 60)) + "</span>" +
       '<span class="sub">' + escapeHtml(short(s.sessionId, 6)) + " · " + relTime(s.lastModified) + "</span></span>";
     b.onclick = () => switchSession(s);
     li.appendChild(b);
+    li.appendChild(summaryButton(s.sessionId, "engine"));
     ul.appendChild(li);
   }
   el.appendChild(ul);
+}
+
+/** The per-row "view summary" button; `from` is the list it was opened from. */
+function summaryButton(sessionId, from) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "sum";
+  b.setAttribute("aria-label", "查看会话摘要");
+  b.innerHTML = ICON("chat");
+  b.onclick = () => openSummary(sessionId, from);
+  return b;
 }
 
 async function switchSession(s) {
@@ -1223,7 +1252,7 @@ async function switchSession(s) {
 }
 
 async function loadSessions() {
-  if (expired) return;
+  if (expired || sumSession) return;
   try {
     renderSessions(await api("/sessions?scope=" + sessionScope));
   } catch (err) {
@@ -1249,14 +1278,17 @@ $("seScope").addEventListener("click", async (ev) => {
 let sessionSeg = "engine";   // "engine" (default) | "history"
 let cvSession = null;        // sessionId of the open timeline, null = list view
 let cvSeq = 0;
+let sumSession = null;       // sessionId of the open summary, null = no summary view
+let sumFrom = "engine";      // the list the summary was opened from: "engine" | "history"
+let sumSeq = 0;
 /** Traces of expanded turns, keyed by turn (audit) id. */
 const cvTraces = new Map();
 
-/** Telegram's back button: shown only inside a timeline, hidden everywhere else. */
+/** Telegram's back button: shown only inside a timeline or a summary, hidden everywhere else. */
 function syncBackButton() {
   if (!tg.BackButton) return;
   try {
-    if (tab === "sessions" && sessionSeg === "history" && cvSession) tg.BackButton.show();
+    if (tab === "sessions" && (sumSession || (sessionSeg === "history" && cvSession))) tg.BackButton.show();
     else tg.BackButton.hide();
   } catch { /* optional */ }
 }
@@ -1280,12 +1312,14 @@ function renderConversationList(d) {
   ul.className = "list";
   for (const c of d.conversations) {
     const li = document.createElement("li");
+    li.className = "with-sum";
     const b = document.createElement("button");
     b.innerHTML = '<span class="cur">' + (c.current ? ICON("done") : "") + "</span>" +
       '<span class="main"><span class="ellipsis" style="display:block">' + escapeHtml(truncate(c.lastPrompt || "(无提示词)", 80)) + "</span>" +
       '<span class="sub">' + c.tasks + " 条 · " + relTime(c.lastAt) + " · " + escapeHtml(short(c.sessionId, 8)) + "</span></span>";
     b.onclick = () => openConversation(c.sessionId);
     li.appendChild(b);
+    li.appendChild(summaryButton(c.sessionId, "history"));
     ul.appendChild(li);
   }
   el.appendChild(ul);
@@ -1364,7 +1398,7 @@ function renderTimeline(sessionId, turns) {
 }
 
 async function loadConversations() {
-  if (expired || tab !== "sessions" || sessionSeg !== "history") return;
+  if (expired || tab !== "sessions" || sessionSeg !== "history" || sumSession) return;
   const seq = ++cvSeq;
   const sessionId = cvSession;
   $("btnCvBack").style.display = sessionId ? "" : "none";
@@ -1387,9 +1421,102 @@ async function loadConversations() {
 function openConversation(sessionId) { cvSession = sessionId; loadConversations(); }
 function closeConversation() { cvSession = null; loadConversations(); }
 
+// ── session summary: prompts and text replies only ─────────────────────
+
+function renderSummary(sessionId, d) {
+  set("sumTitle", "会话摘要 · " + short(sessionId, 8));
+  const el = $("sumList");
+  el.innerHTML = "";
+  el.classList.remove("muted");
+  const turns = d.turns || [];
+  if (!turns.length) {
+    el.appendChild(emptyNode("这个会话还没有对话记录", "chat"));
+    return;
+  }
+  // Newest first: the endpoint returns oldest-first.
+  for (const t of [...turns].reverse()) {
+    const card = document.createElement("div");
+    card.className = "turn";
+    if (DATA_ST.has(t.status)) card.dataset.status = t.status;
+    const facts = [relTime(t.startedAt), t.engine, t.model].filter(Boolean).join(" · ");
+    card.innerHTML = '<div class="item"><div class="title">' + statusBadge(t.status) +
+      escapeHtml(truncate(t.prompt || "(无提示词)", 120)) + "</div>" +
+      '<div class="meta">' + escapeHtml(facts) + "</div></div>";
+    const body = document.createElement("div");
+    if (t.reply) {
+      // Text, not HTML: the reply is shown as-is.
+      body.className = "sum-text";
+      body.textContent = t.reply;
+    } else {
+      body.className = "sum-note";
+      body.textContent = "这一轮没有文字回复";
+    }
+    card.appendChild(body);
+    if (t.reply && t.truncated) {
+      const cut = document.createElement("div");
+      cut.className = "sum-note";
+      cut.textContent = "回复较长，已截断";
+      card.appendChild(cut);
+    }
+    el.appendChild(card);
+  }
+}
+
+async function loadSummary() {
+  if (expired || tab !== "sessions" || !sumSession) return;
+  const seq = ++sumSeq;
+  const sessionId = sumSession;
+  syncBackButton();
+  $("sumList").classList.add("muted");
+  $("sumList").textContent = "加载中…";
+  try {
+    const d = await api("/summary?sessionId=" + encodeURIComponent(sessionId) + "&limit=8");
+    if (seq !== sumSeq) return;
+    renderSummary(sessionId, d);
+  } catch (err) {
+    if (seq !== sumSeq) return;
+    $("sumList").classList.remove("muted");
+    $("sumList").innerHTML = "";
+    const e = document.createElement("div");
+    e.className = "err-line";
+    e.textContent = err.message || String(err);
+    $("sumList").appendChild(e);
+  }
+}
+
+/** Open the summary of `sessionId`; `from` is the list to return to. */
+function openSummary(sessionId, from) {
+  sumSession = sessionId;
+  sumFrom = from;
+  $("seEngine").style.display = "none";
+  $("seHistory").style.display = "none";
+  $("seSummary").style.display = "";
+  loadSummary();
+}
+
+function closeSummary() {
+  if (!sumSession) return;
+  sumSession = null;
+  sumSeq++;
+  $("seSummary").style.display = "none";
+  const history = sumFrom === "history";
+  $("seEngine").style.display = history ? "none" : "";
+  $("seHistory").style.display = history ? "" : "none";
+  if (history) loadConversations();
+  else { syncBackButton(); loadSessions(); }
+}
+
+$("btnSumBack").addEventListener("click", closeSummary);
+
 $("seSeg").addEventListener("click", (ev) => {
   const b = ev.target.closest("button[data-seg]");
   if (!b || b.dataset.seg === sessionSeg) return;
+  // Switching the segment always lands on that segment's list.
+  if (sumSession) {
+    sumSession = null;
+    sumSeq++;
+    $("seSummary").style.display = "none";
+  }
   sessionSeg = b.dataset.seg;
   cvSession = null;
   for (const x of $("seSeg").querySelectorAll("button")) x.classList.toggle("on", x === b);
@@ -1405,7 +1532,8 @@ $("seSeg").addEventListener("click", (ev) => {
 $("btnCvBack").addEventListener("click", closeConversation);
 if (tg.BackButton) {
   tg.BackButton.onClick(() => {
-    if (tab === "sessions" && sessionSeg === "history" && cvSession) closeConversation();
+    if (tab === "sessions" && sumSession) closeSummary();
+    else if (tab === "sessions" && sessionSeg === "history" && cvSession) closeConversation();
   });
 }
 

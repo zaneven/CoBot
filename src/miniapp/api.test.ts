@@ -646,6 +646,81 @@ test("miniapp api: GET /conversations and /conversation list a chat's sessions a
   });
 });
 
+test("miniapp api: GET /summary keeps only the text replies of a session's latest turns", async () => {
+  await withServer(async ({ base, store }) => {
+    // No header → the guard's 401, before any parameter is looked at.
+    const anon = await fetch(base + "/miniapp/api/summary?sessionId=s-sum");
+    assert.equal(anon.status, 401);
+    assert.equal((await call(base, "/miniapp/api/summary")).status, 400);
+    assert.equal((await call(base, "/miniapp/api/summary?sessionId=%20")).status, 400);
+
+    const sid = "s-sum";
+    const ev = (eventType: string, data: unknown) => ({ eventType, eventData: JSON.stringify(data) });
+    store.insertAudit(auditRow("sum1", { sessionId: sid, prompt: "turn one", startedAt: 1000, endedAt: 2000, engine: "claude", model: "claude-x" }), "default");
+    store.insertTraceEvents("sum1", [
+      ev("init", { sessionId: "raw-session", model: "claude-x" }),
+      ev("thinking", { content: "SECRET_THINKING" }),
+      ev("text", { content: "  first part  " }),
+      ev("tool", { name: "Bash", input: { command: "SECRET_COMMAND" } }),
+      ev("toolResult", { toolName: "Bash", output: "SECRET_OUTPUT" }),
+      ev("text", { content: "second part" }),
+      { eventType: "text", eventData: "{not json" },   // damaged: skipped
+      ev("text", { content: "   " }),                   // blank: skipped
+      ev("status", { subtype: "init" }),
+    ]);
+    // A turn with tool activity but no text at all → an empty reply.
+    store.insertAudit(auditRow("sum2", { sessionId: sid, prompt: "turn two", startedAt: 3000, endedAt: 4000 }), "default");
+    store.insertTraceEvents("sum2", [ev("tool", { name: "Read" }), ev("text", { nope: 1 })]);
+    // A long reply is cut at 1500 chars plus the ellipsis.
+    store.insertAudit(auditRow("sum3", { sessionId: sid, prompt: "turn three", startedAt: 5000, endedAt: 6000 }), "default");
+    store.insertTraceEvents("sum3", [ev("text", { content: "x".repeat(2000) })]);
+    store.insertAudit(auditRow("sum4", { sessionId: sid, prompt: "turn four", startedAt: 7000, endedAt: 8000 }), "default");
+    store.insertTraceEvents("sum4", [ev("text", { content: "y".repeat(1500) })]);
+    // Other sessions and sessionless rows never leak into the summary.
+    store.insertAudit(auditRow("sum-other", { sessionId: "s-other", prompt: "other", startedAt: 9000 }), "default");
+    store.insertTraceEvents("sum-other", [ev("text", { content: "OTHER_SESSION_TEXT" })]);
+    store.insertAudit(auditRow("sum-none", { sessionId: null, prompt: "none", startedAt: 9500 }), "default");
+    store.insertTraceEvents("sum-none", [ev("text", { content: "SESSIONLESS_TEXT" })]);
+
+    const d = (await call(base, "/miniapp/api/summary?sessionId=" + sid)).json as any;
+    assert.equal(d.sessionId, sid);
+    assert.equal(d.limit, 8, "default limit");
+    // listAuditBySession returns oldest first (and keeps the newest turns when over the limit).
+    assert.deepEqual(d.turns.map((t: any) => t.prompt), ["turn one", "turn two", "turn three", "turn four"]);
+    const [t1, t2, t3, t4] = d.turns;
+    assert.deepEqual(Object.keys(t1).sort(), ["endedAt", "engine", "id", "model", "prompt", "reply", "startedAt", "status", "truncated"]);
+    assert.equal(t1.reply, "first part\n\nsecond part", "text parts are trimmed and joined by a blank line");
+    assert.equal(t1.truncated, false);
+    assert.deepEqual([t1.id, t1.status, t1.engine, t1.model, t1.startedAt, t1.endedAt], ["sum1", "done", "claude", "claude-x", 1000, 2000]);
+    const everything = JSON.stringify(d);
+    for (const secret of ["SECRET_", "toolName", "raw-session", "OTHER_SESSION_TEXT", "SESSIONLESS_TEXT"]) {
+      assert.ok(!everything.includes(secret), secret + " must not appear in the summary");
+    }
+    assert.equal(t2.reply, "");
+    assert.equal(t2.truncated, false);
+    assert.equal(t3.reply.length, 1501);
+    assert.ok(t3.reply.endsWith("…"));
+    assert.equal(t3.truncated, true);
+    assert.equal(t4.reply.length, 1500);
+    assert.equal(t4.truncated, false);
+
+    // The limit keeps the newest turns, still oldest first; it is clamped, not rejected.
+    const two = (await call(base, "/miniapp/api/summary?sessionId=" + sid + "&limit=2")).json as any;
+    assert.equal(two.limit, 2);
+    assert.deepEqual(two.turns.map((t: any) => t.prompt), ["turn three", "turn four"]);
+    assert.equal(((await call(base, "/miniapp/api/summary?sessionId=" + sid + "&limit=99999")).json as any).turns.length, 4);
+    assert.equal(((await call(base, "/miniapp/api/summary?sessionId=" + sid + "&limit=0")).json as any).turns.length, 1);
+
+    // An unknown session is an empty summary, never an error.
+    assert.deepEqual((await call(base, "/miniapp/api/summary?sessionId=unknown")).json, { sessionId: "unknown", limit: 8, turns: [] });
+    assert.equal((await post(base, "/miniapp/api/summary", {})).status, 404);
+    // /conversation is untouched: it still lists every turn's tools and no reply.
+    const conv = (await call(base, "/miniapp/api/conversation?sessionId=" + sid)).json as any;
+    assert.equal(conv.turns.length, 4);
+    assert.ok(!JSON.stringify(conv).includes("reply"));
+  });
+});
+
 test("miniapp api: an unparsable tools column yields an empty tool list", async () => {
   await withServer(async ({ base, store }) => {
     store.insertAudit(auditRow("bad", { sessionId: "s-bad", tools: "not json" }), "default");
