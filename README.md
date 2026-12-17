@@ -399,7 +399,7 @@ A built-in dashboard ships with CoBot (`admin.enabled: true`) at `http://127.0.0
 
 ### Telegram Mini App console (mobile)
 
-The same server also hosts a mobile console you open from inside Telegram — a **控制台** menu button next to the composer, or the `/app` command. It shows the current project / engine / model / session, running tasks with their live trace, the queue, and lets you switch project, engine, model and session. Every request is authenticated with Telegram's signed `initData`, so only users in `allowedUsers` can reach it and each user only ever sees their own chat.
+The same server also hosts a mobile console you open from inside Telegram — a **控制台** menu button next to the composer, or the `/app` command. It shows the current project / engine / model / session, running tasks with their live trace, the queue, and lets you switch project, engine, model and session. The **交互** tab also lets you send a prompt to the bound project, approve or deny a pending tool call, and answer a question the agent is asking (picking options or typing a freeform reply). Every request is authenticated with Telegram's signed `initData`, so only users in `allowedUsers` can reach it and each user only ever sees their own chat.
 
 To enable it, give CoBot a **public HTTPS** address that forwards `/app` and `/miniapp/*` to the admin port (for example through `cloudflared`), then set:
 

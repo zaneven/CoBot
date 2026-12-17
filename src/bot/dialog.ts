@@ -35,6 +35,8 @@ interface Pending {
   promise: Promise<UserDialogResult>;
   timer: ReturnType<typeof setTimeout> | undefined;
   messageId: number | undefined;
+  /** Selections changed while the prompt message was still being sent. */
+  dirty: boolean;
   done: boolean;
 }
 
@@ -161,33 +163,13 @@ export class DialogManager {
         return;
       }
 
-      // Single question, single-select: one tap immediately resolves (the
-      // common case — mirrors the one-tap feel of tool approval).
-      if (p.questions.length === 1 && !q.multiSelect) {
-        const res: UserDialogResult = {
-          behavior: "completed",
-          result: {
-            questions: echoQuestions(p.questions),
-            answers: { [q.question]: opt.label },
-          },
-        };
-        this.settle(p, res, ctx.api, `✅ ${opt.label}`);
+      this.applySelect(p, qIdx, optIdx, ctx.api);
+      const selected = (p.selections[qIdx]?.length ?? 0) > 0;
+      if (p.done) {
+        // Single question, single-select: one tap immediately resolved.
         await ctx.answerCallbackQuery({ text: `已选：${opt.label}` });
         return;
       }
-
-      // Multi-question or multi-select: accumulate then submit.
-      if (q.multiSelect) {
-        const sel = p.selections[qIdx] ?? (p.selections[qIdx] = []);
-        const at = sel.indexOf(optIdx);
-        if (at >= 0) sel.splice(at, 1);
-        else sel.push(optIdx);
-        sel.sort((a, b) => a - b);
-      } else {
-        p.selections[qIdx] = [optIdx];
-      }
-      this.rerender(p, ctx.api);
-      const selected = (p.selections[qIdx]?.length ?? 0) > 0;
       await ctx.answerCallbackQuery({ text: `${selected ? "✓ " : ""}${opt.label}` });
       return;
     }
@@ -226,7 +208,70 @@ export class DialogManager {
     this.textCapture.delete(chatId);
   }
 
-  // ---- internals ----
+  /** Questions of this chat still waiting for an answer (Mini App). Option and
+   *  question indices are included so the client can send them back. */
+  listPending(chatId: number): Array<{
+    shortId: number;
+    questions: Array<{
+      index: number;
+      header: string;
+      question: string;
+      multiSelect: boolean;
+      options: Array<{ index: number; label: string; description?: string }>;
+      selected: number[];
+    }>;
+  }> {
+    return [...this.pending.values()]
+      .filter((p) => p.chatId === chatId)
+      .map((p) => ({ shortId: p.shortId, questions: publicQuestions(p) }));
+  }
+
+  /** Decide a pending dialog by its shortId (Mini App). Same semantics as the
+   *  Telegram callbacks (`select` = option tap, `submit`, `cancel`) plus `text`,
+   *  a freeform answer that needs no prior "other" arming. */
+  resolve(
+    chatId: number,
+    shortId: number,
+    payload: DialogResolvePayload,
+    api?: Api,
+  ): { ok: boolean; result?: "answered" | "cancelled"; error?: string; pending?: PendingView["questions"] } {
+    const p = this.pending.get(this.shortToRequest.get(shortId) ?? "");
+    if (!p || p.chatId !== chatId) return { ok: false, error: "not found" };
+    const done = (result: "answered" | "cancelled") => ({ ok: true as const, result });
+
+    switch (payload.action) {
+      case "cancel":
+        this.settle(p, { behavior: "cancelled" }, api, "✖️ 已取消");
+        return done("cancelled");
+      case "submit": {
+        if (p.questions.some((_, qIdx) => (p.selections[qIdx]?.length ?? 0) === 0)) {
+          return { ok: false, error: "还有问题未作答" };
+        }
+        this.settle(p, this.buildResult(p), api, "✅ 已提交");
+        return done("answered");
+      }
+      case "text": {
+        const text = (payload.text ?? "").trim();
+        if (!text) return { ok: false, error: "text is required" };
+        const res: UserDialogResult = {
+          behavior: "completed",
+          result: { questions: echoQuestions(p.questions), answers: {}, response: text },
+        };
+        this.settle(p, res, api, "✍️ 已回复");
+        return done("answered");
+      }
+      case "select": {
+        const qIdx = payload.questionIndex ?? 0;
+        const optIdx = payload.optionIndex;
+        const q = p.questions[qIdx];
+        if (!q || !Number.isInteger(qIdx) || optIdx === undefined || !Number.isInteger(optIdx) || optIdx < 0 || optIdx >= q.options.length) {
+          return { ok: false, error: "invalid option" };
+        }
+        const answered = this.applySelect(p, qIdx, optIdx, api);
+        return answered ? done("answered") : { ok: true, pending: publicQuestions(p) };
+      }
+    }
+  }
 
   private prompt(
     requestId: string,
@@ -251,6 +296,7 @@ export class DialogManager {
       promise,
       timer: undefined,
       messageId: undefined,
+      dirty: false,
       done: false,
     };
     this.pending.set(requestId, pending);
@@ -266,6 +312,12 @@ export class DialogManager {
         const m = await ctx.api.sendMessage(ctx.chatId, text, { reply_markup: keyboard, link_preview_options: { is_disabled: true } });
         if (!pending.done) {
           pending.messageId = (m as { message_id?: number }).message_id;
+          // A selection may have changed (e.g. from the Mini App) while the
+          // message was in flight: show the current marks, not a stale keyboard.
+          if (pending.dirty) {
+            pending.dirty = false;
+            this.rerender(pending, ctx.api);
+          }
           ctx.indicator.activity();
         } else if ((m as { message_id?: number }).message_id !== undefined) {
           // Settled before the message landed — clean up the orphan.
@@ -298,9 +350,44 @@ export class DialogManager {
     return promise;
   }
 
+  /** Record an option tap. Single question + single-select settles the dialog
+   *  at once (the one-tap feel of tool approval); otherwise the selection is
+   *  replaced (single-select) or toggled (multi-select) and the message re-rendered.
+   *  Returns true when the dialog was settled by this tap. */
+  private applySelect(p: Pending, qIdx: number, optIdx: number, api: Api | undefined): boolean {
+    const q = p.questions[qIdx]!;
+    // Single question, single-select: one tap immediately resolves (the common case).
+    if (p.questions.length === 1 && !q.multiSelect) {
+      const res: UserDialogResult = {
+        behavior: "completed",
+        result: { questions: echoQuestions(p.questions), answers: { [q.question]: q.options[optIdx]!.label } },
+      };
+      this.settle(p, res, api, `✅ ${q.options[optIdx]!.label}`);
+      return true;
+    }
+    // Multi-question or multi-select: accumulate then submit.
+    if (q.multiSelect) {
+      const sel = p.selections[qIdx] ?? (p.selections[qIdx] = []);
+      const at = sel.indexOf(optIdx);
+      if (at >= 0) sel.splice(at, 1);
+      else sel.push(optIdx);
+      sel.sort((a, b) => a - b);
+    } else {
+      p.selections[qIdx] = [optIdx];
+    }
+    this.rerender(p, api);
+    return false;
+  }
+
   /** Refresh the inline keyboard to reflect ✓ marks after a selection change. */
-  private rerender(p: Pending, api: Api): void {
-    if (p.done || p.messageId === undefined) return;
+  private rerender(p: Pending, api: Api | undefined): void {
+    if (!api) return;
+    if (p.messageId === undefined) {
+      // The prompt is still being sent; the send completion re-renders instead.
+      p.dirty = true;
+      return;
+    }
+    if (p.done) return;
     const keyboard = buildKeyboard(p);
     api.editMessageReplyMarkup(p.chatId, p.messageId, { reply_markup: keyboard }).catch(() => undefined);
   }
@@ -354,10 +441,31 @@ export class DialogManager {
   }
 }
 
+/** What a Mini App client sends to decide a pending dialog. */
+export interface DialogResolvePayload {
+  action: "select" | "submit" | "cancel" | "text";
+  questionIndex?: number;
+  optionIndex?: number;
+  text?: string;
+}
+
 /** Shared singleton — wired from runs.ts and bot.ts. */
 export const dialogManager = new DialogManager();
 
 // ---- pure helpers (no `this`) ----
+
+type PendingView = ReturnType<DialogManager["listPending"]>[number];
+
+function publicQuestions(p: Pending): PendingView["questions"] {
+  return p.questions.map((q, index) => ({
+    index,
+    header: q.header,
+    question: q.question,
+    multiSelect: q.multiSelect,
+    options: q.options.map((o, oi) => ({ index: oi, label: o.label, description: o.description })),
+    selected: [...(p.selections[index] ?? [])],
+  }));
+}
 
 /** Defensively parse an AskUserQuestion payload into renderable questions.
  *  Returns null if the shape is wrong (→ the dialog is cancelled, not crashed). */

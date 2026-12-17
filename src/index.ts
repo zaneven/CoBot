@@ -109,6 +109,7 @@ async function main(): Promise<void> {
     registries,
     cronManagers,
     adminBots,
+    apisById,
   );
   adminServer.start();
 

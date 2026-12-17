@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { loadConfig, saveYamlConfig, readRawYamlContent, listDevProjects, type Config, type YamlConfig } from "../config.js";
 import type { Store } from "../store/db.js";
+import type { Api } from "grammy";
 import type { Registry } from "../registry/registry.js";
 import type { CronManager } from "../scheduler/cron.js";
 import { logger, getLogLevel, setLogLevel, setLogSink } from "../util/logger.js";
@@ -88,10 +89,21 @@ export class AdminServer {
     /** Non-secret per-bot metadata (id/username/allowedUsers/limits). Used by
      *  /admin/api/bots; never carries a token. */
     private bots?: AdminBotInfo[],
+    /** Each bot's Telegram api, by bot id. The Mini App uses it to submit
+     *  prompts and to update the Telegram message behind an approval / question
+     *  decided from the app. */
+    private apis?: Map<string, Api>,
   ) {
     this.registries = registries && registries.length > 0 ? registries : [registry];
     this.cronManagers = cronManagers && cronManagers.length > 0 ? cronManagers : cronManager ? [cronManager] : [];
-    this.miniappDeps = { config, store, registry: this.registries[0]!, registries: this.registries, startTime: this.startTime };
+    this.miniappDeps = {
+      config,
+      store,
+      registry: this.registries[0]!,
+      registries: this.registries,
+      startTime: this.startTime,
+      apiFor: (botId) => this.apis?.get(botId),
+    };
   }
 
   private registries: Registry[];

@@ -194,3 +194,102 @@ test("cross-chat tap is ignored", async () => {
   ac.abort();
   assert.equal((await p).behavior, "deny");
 });
+
+// ── Mini App surface: listPending / resolve ──────────────────────────────
+
+test("listPending exposes title + summary for this chat only; empty once settled", async () => {
+  const m = new ApprovalManager();
+  m.init(new Store(":memory:"));
+  const { api } = makeApi();
+  const ac = new AbortController();
+  const p = m.request(makeReq({ input: { command: "ls -la /tmp" } }), ctxFor(api, 7, { timeoutMs: 10_000 }), ac.signal);
+  await tick();
+
+  const listed = m.listPending(7);
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0]!.shortId, 1);
+  assert.equal(listed[0]!.toolName, "Bash");
+  assert.equal(listed[0]!.title, "Bash", "title falls back to toolName without a bridge title");
+  assert.equal(listed[0]!.summary, "ls -la /tmp");
+  assert.equal(listed[0]!.chatId, 7);
+  assert.deepEqual(m.listPending(8), [], "another chat sees nothing");
+
+  ac.abort();
+  assert.equal((await p).behavior, "deny");
+  assert.deepEqual(m.listPending(7), []);
+});
+
+test("title prefers the bridge title, then displayName, then toolName", async () => {
+  const m = new ApprovalManager();
+  m.init(new Store(":memory:"));
+  const { api } = makeApi();
+  const ac = new AbortController();
+  const a = m.request(makeReq({ requestId: "t-title", title: "Run shell command" }), ctxFor(api, 1, { timeoutMs: 10_000 }), ac.signal);
+  const b = m.request(makeReq({ requestId: "t-display", displayName: "Write file" }), ctxFor(api, 1, { timeoutMs: 10_000 }), ac.signal);
+  await tick();
+  const titles = Object.fromEntries(m.listPending(1).map((x) => [x.requestId, x.title]));
+  assert.deepEqual(titles, { "t-title": "Run shell command", "t-display": "Write file" });
+  ac.abort();
+  await Promise.all([a, b]);
+});
+
+test("resolve: allow / deny / always settle the pending request (no api)", async () => {
+  for (const [action, behavior, message] of [
+    ["allow", "allow", undefined],
+    ["deny", "deny", "用户拒绝"],
+    ["always", "allow", undefined],
+  ] as const) {
+    const store = new Store(":memory:");
+    store.upsertBinding(1, "/p", null);
+    const m = new ApprovalManager();
+    m.init(store);
+    const { api, calls } = makeApi();
+    const p = m.request(makeReq({ toolName: "Bash" }), ctxFor(api, 1, { timeoutMs: 10_000 }), new AbortController().signal);
+    await tick();
+
+    assert.equal(m.resolve(1, 1, action), true);
+    const dec = await p;
+    assert.equal(dec.behavior, behavior, action);
+    assert.equal(dec.behavior === "deny" ? dec.message : undefined, message, action);
+    assert.deepEqual(m.listPending(1), [], "settled request no longer pending");
+    assert.equal(calls.length, 1, "the Telegram prompt is not re-sent");
+    // Same semantics as the inline "始终允许" button: the rule is persisted.
+    assert.equal(store.isAlwaysAllowed(1, "Bash"), action === "always", action);
+    // A second decision on the same shortId is rejected.
+    assert.equal(m.resolve(1, 1, action), false);
+  }
+});
+
+test("resolve edits the Telegram prompt when an api is given", async () => {
+  const m = new ApprovalManager();
+  m.init(new Store(":memory:"));
+  const edits: string[] = [];
+  const api = {
+    sendMessage: async () => ({ message_id: 42 }),
+    editMessageText: async (_c: number, _m: number, text: string) => {
+      edits.push(text);
+      return {};
+    },
+    deleteMessage: async () => ({}),
+  };
+  const p = m.request(makeReq(), ctxFor(api, 1, { timeoutMs: 10_000 }), new AbortController().signal);
+  await tick();
+  assert.equal(m.resolve(1, 1, "deny", api as never), true);
+  await p;
+  assert.equal(edits.length, 1);
+  assert.match(edits[0]!, /❌ 已拒绝/);
+});
+
+test("resolve: unknown shortId, other chat's request → false and nothing settles", async () => {
+  const m = new ApprovalManager();
+  m.init(new Store(":memory:"));
+  const { api } = makeApi();
+  const ac = new AbortController();
+  const p = m.request(makeReq(), ctxFor(api, 1, { timeoutMs: 10_000 }), ac.signal);
+  await tick();
+  assert.equal(m.resolve(1, 999, "allow"), false, "unknown shortId");
+  assert.equal(m.resolve(2, 1, "always"), false, "another chat cannot decide it");
+  assert.equal(m.listPending(1).length, 1, "still pending");
+  ac.abort();
+  assert.equal((await p).behavior, "deny");
+});

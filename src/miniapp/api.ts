@@ -9,7 +9,11 @@ import type { Registry } from "../registry/registry.js";
 import { describeWaitReason, parseWaitReason } from "../registry/concurrency.js";
 import { findAgentSession, listAgentModels, listAgentSessions, listAllAgentSessions } from "../driver/index.js";
 import { probeDshExecutable } from "../dsh/driver.js";
+import type { Api } from "grammy";
 import { getVersion } from "../version.js";
+import { submitInteractive } from "../bot/runs.js";
+import { approvalManager } from "../bot/approval.js";
+import { dialogManager, type DialogResolvePayload } from "../bot/dialog.js";
 import { logger } from "../util/logger.js";
 import { authenticateMiniApp, MINIAPP_INIT_DATA_HEADER, type MiniAppAuthOk } from "./auth.js";
 
@@ -29,6 +33,9 @@ export interface MiniAppDeps {
   registries?: Registry[];
   /** Process start time, for `state.server.uptimeSeconds`. */
   startTime?: number;
+  /** This bot's Telegram api, for `POST /prompt` and to update the Telegram
+   *  side of an approval / dialog decided from the Mini App. */
+  apiFor?: (botId: string) => Api | undefined;
 }
 
 export interface MiniAppRouter {
@@ -40,6 +47,8 @@ const API_PREFIX = "/miniapp/api/";
 const MAX_BODY_SIZE = 1 * 1024 * 1024; // 1MB
 const SESSIONS_LIMIT = 20;
 const RECENT_LIMIT = 20;
+/** Longest prompt accepted by `POST /prompt`. */
+const MAX_PROMPT_CHARS = 8000;
 const ENGINES: readonly EngineBackend[] = ["claude", "opencode", "agy", "dsh"];
 
 export class MiniAppHttpError extends Error {
@@ -164,6 +173,8 @@ function buildState(ctx: Ctx): Record<string, unknown> {
         }
       : null,
     queuedCount: queueLength,
+    pendingApprovals: approvalManager.listPending(chatId).length,
+    pendingDialogs: dialogManager.listPending(chatId).length,
     today: {
       tasks: stats.totalTasks,
       costUsd: stats.totalCostUsd,
@@ -235,6 +246,7 @@ export function createMiniAppRouter(deps: MiniAppDeps): MiniAppRouter {
   };
 
   const state = (res: ServerResponse, ctx: Ctx) => json(res, 200, { state: buildState(ctx) });
+  const apiFor = (ctx: Ctx) => deps.apiFor?.(ctx.auth.botId);
 
   const notFound = (res: ServerResponse) => json(res, 404, { error: "Not Found" });
 
@@ -299,6 +311,16 @@ export function createMiniAppRouter(deps: MiniAppDeps): MiniAppRouter {
                   current: s.sessionId === current,
                 })),
               });
+            });
+            return true;
+          case "approvals":
+            await guard(req, res, url, (ctx) => {
+              json(res, 200, { pending: approvalManager.listPending(ctx.chatId) });
+            });
+            return true;
+          case "dialogs":
+            await guard(req, res, url, (ctx) => {
+              json(res, 200, { pending: dialogManager.listPending(ctx.chatId) });
             });
             return true;
           case "tasks":
@@ -472,6 +494,62 @@ export function createMiniAppRouter(deps: MiniAppDeps): MiniAppRouter {
               if (!info) throw new MiniAppHttpError(404, "session not found");
               ctx.scoped.setSessionId(ctx.chatId, sessionId);
               state(res, ctx);
+            });
+            return true;
+          case "prompt":
+            await guard(req, res, url, (ctx, body) => {
+              if (typeof body.text !== "string" || body.text.trim() === "") {
+                throw new MiniAppHttpError(400, "text must be a non-empty string");
+              }
+              const text = body.text.trim();
+              if (text.length > MAX_PROMPT_CHARS) {
+                throw new MiniAppHttpError(400, "text is too long: limit is " + MAX_PROMPT_CHARS + " characters");
+              }
+              const api = apiFor(ctx);
+              if (!api) throw new MiniAppHttpError(503, "bot api unavailable");
+              // submitInteractive only says "no project" in Telegram (it queues
+              // an unbound chat instead of rejecting) — check first so the app
+              // gets a real answer.
+              requireBinding(ctx);
+              const { registry, chatId, scoped, config } = ctx;
+              const wasActive = registry.isActive(chatId);
+              const before = registry.queueLength(chatId);
+              submitInteractive({ api, chatId, prompt: { text }, displayText: text, config, registry, store: scoped });
+              const after = registry.queueLength(chatId);
+              const queued = after > before;
+              json(res, 200, { started: !wasActive && !queued, queued, position: queued ? after : null });
+            });
+            return true;
+          case "approvals/resolve":
+            await guard(req, res, url, (ctx, body) => {
+              const action = body.action;
+              if (action !== "allow" && action !== "deny" && action !== "always") {
+                throw new MiniAppHttpError(400, "action must be allow, deny or always");
+              }
+              if (typeof body.shortId !== "number") throw new MiniAppHttpError(400, "shortId must be a number");
+              if (!approvalManager.resolve(ctx.chatId, body.shortId, action, apiFor(ctx))) {
+                throw new MiniAppHttpError(404, "approval not found (it may have been decided or expired)");
+              }
+              json(res, 200, { ok: true });
+            });
+            return true;
+          case "dialogs/answer":
+            await guard(req, res, url, (ctx, body) => {
+              const action = body.action;
+              if (action !== "select" && action !== "submit" && action !== "cancel" && action !== "text") {
+                throw new MiniAppHttpError(400, "action must be select, submit, cancel or text");
+              }
+              if (typeof body.shortId !== "number") throw new MiniAppHttpError(400, "shortId must be a number");
+              const payload: DialogResolvePayload = { action };
+              if (body.questionIndex !== undefined) payload.questionIndex = Number(body.questionIndex);
+              if (body.optionIndex !== undefined) payload.optionIndex = Number(body.optionIndex);
+              if (typeof body.text === "string") payload.text = body.text;
+              const r = dialogManager.resolve(ctx.chatId, body.shortId, payload, apiFor(ctx));
+              if (!r.ok) {
+                if (r.error === "not found") throw new MiniAppHttpError(404, "question not found (it may have been answered or expired)");
+                throw new MiniAppHttpError(400, r.error ?? "invalid answer");
+              }
+              json(res, 200, { ok: true, result: r.result ?? null, pending: r.pending ?? null });
             });
             return true;
           case "tasks/abort":

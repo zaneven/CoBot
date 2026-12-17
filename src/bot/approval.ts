@@ -23,6 +23,9 @@ interface Pending {
   shortId: number;
   chatId: number;
   toolName: string;
+  /** Prompt title / one-line input summary, exposed to the Mini App. */
+  title: string;
+  summary: string;
   resolve: (dec: PermissionDecision) => void;
   promise: Promise<PermissionDecision>;
   timer: ReturnType<typeof setTimeout> | undefined;
@@ -105,21 +108,25 @@ export class ApprovalManager {
       return;
     }
 
-    let dec: PermissionDecision;
-    let note: string;
-    if (action === "allow") {
-      dec = { behavior: "allow" };
-      note = "已允许";
-    } else if (action === "deny") {
-      dec = { behavior: "deny", message: "用户拒绝" };
-      note = "已拒绝";
-    } else {
-      this.store?.addAlwaysAllow(chatId, p.toolName);
-      dec = { behavior: "allow" };
-      note = "始终允许";
-    }
-    this.settle(p, dec, ctx.api, note);
+    const note = this.apply(p, action, ctx.api);
     await ctx.answerCallbackQuery({ text: note });
+  }
+
+  /** Approvals of this chat still waiting for a decision (Mini App). */
+  listPending(chatId: number): Array<{ shortId: number; requestId: string; toolName: string; title: string; summary: string; chatId: number }> {
+    return [...this.pending.values()]
+      .filter((p) => p.chatId === chatId)
+      .map((p) => ({ shortId: p.shortId, requestId: p.requestId, toolName: p.toolName, title: p.title, summary: p.summary, chatId: p.chatId }));
+  }
+
+  /** Decide a pending request by its shortId (Mini App). `api`, when given,
+   *  edits the Telegram prompt to show the outcome. False: unknown shortId, or
+   *  the request belongs to another chat. */
+  resolve(chatId: number, shortId: number, action: Action, api?: Api): boolean {
+    const p = this.pending.get(this.shortToRequest.get(shortId) ?? "");
+    if (!p || p.chatId !== chatId) return false;
+    this.apply(p, action, api);
+    return true;
   }
 
   /** Deny any still-pending requests for a chat (task end / abort safety net). */
@@ -130,6 +137,25 @@ export class ApprovalManager {
   }
 
   // ---- internals ----
+
+  /** Map an action to a decision and settle `p` with it. Returns the toast note. */
+  private apply(p: Pending, action: Action, api: Api | undefined): string {
+    let dec: PermissionDecision;
+    let note: string;
+    if (action === "allow") {
+      dec = { behavior: "allow" };
+      note = "已允许";
+    } else if (action === "deny") {
+      dec = { behavior: "deny", message: "用户拒绝" };
+      note = "已拒绝";
+    } else {
+      this.store?.addAlwaysAllow(p.chatId, p.toolName);
+      dec = { behavior: "allow" };
+      note = "始终允许";
+    }
+    this.settle(p, dec, api, note);
+    return note;
+  }
 
   private prompt(req: PermissionRequest, ctx: ApprovalCtx, signal: AbortSignal): Promise<PermissionDecision> {
     const shortId = this.nextShort++;
@@ -154,6 +180,8 @@ export class ApprovalManager {
       shortId,
       chatId: ctx.chatId,
       toolName: req.toolName,
+      title,
+      summary,
       resolve: resolveRef,
       promise,
       timer: undefined,

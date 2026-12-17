@@ -133,6 +133,42 @@
   .trace .tool { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
   .trace .toolResult { color: var(--hint); font-size: 12px; }
 
+  textarea {
+    width: 100%; min-height: 88px; padding: 10px 12px; border-radius: 10px; resize: vertical;
+    border: 1px solid var(--hint); background: var(--bg); color: var(--text); font: inherit; font-size: 15px;
+  }
+  textarea::placeholder { color: var(--hint); }
+  .item .title { font-weight: 600; word-break: break-word; }
+  .item .meta { font-size: 12px; color: var(--hint); margin-top: 2px; }
+  .item .summary { font-size: 13px; margin-top: 6px; white-space: pre-wrap; word-break: break-word; }
+  .actions { display: flex; gap: 8px; margin-top: 10px; }
+  .actions button {
+    flex: 1; min-height: 44px; padding: 8px 6px; border-radius: 10px; border: 0;
+    background: var(--button); color: var(--button-text); font: inherit; font-size: 14px; cursor: pointer;
+  }
+  .actions button.no { background: var(--bg); color: var(--destructive); border: 1px solid var(--destructive); }
+  .actions button:disabled { opacity: .5; }
+  .q { padding: 10px 0; border-top: 1px solid var(--bg); }
+  .q:first-of-type { border-top: 0; }
+  .q .head { font-size: 12px; color: var(--link); font-weight: 600; }
+  .q .text { margin-top: 2px; }
+  .opts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .opts button {
+    min-height: 44px; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--hint);
+    background: var(--bg); color: var(--text); font: inherit; font-size: 14px; cursor: pointer; text-align: left;
+  }
+  .opts button.on { border-color: var(--button); background: var(--button); color: var(--button-text); }
+  .opts button small { display: block; font-size: 11px; opacity: .8; }
+  .freeform { margin-top: 8px; display: flex; gap: 8px; }
+  .freeform textarea { min-height: 44px; }
+  .freeform button { flex: none; width: auto; margin: 0; }
+  #ovAttention {
+    display: none; width: 100%; margin-bottom: 10px; min-height: 44px; cursor: pointer; text-align: left;
+    background: rgba(229, 57, 53, .15); color: var(--destructive); border: 0; border-radius: 12px; padding: 10px 14px; font: inherit;
+  }
+  #ovAttention.show { display: block; }
+  .chips button:disabled { opacity: .5; cursor: not-allowed; }
+
   #toast {
     position: fixed; left: 50%; bottom: calc(76px + var(--safe-bottom)); transform: translateX(-50%);
     max-width: 88vw; padding: 8px 14px; border-radius: 18px; background: var(--text); color: var(--bg);
@@ -152,6 +188,7 @@
   <div id="banner" role="alert">登录已过期，请关闭后重新从菜单打开控制台</div>
   <main>
     <section data-view="overview">
+      <button type="button" id="ovAttention"></button>
       <div class="card">
         <h2>当前状态</h2>
         <div class="row"><span class="k">项目</span><span class="v" id="ovProject">—</span></div>
@@ -251,6 +288,24 @@
         <p class="note">生效规则：会话选择 &gt; 全局配置 &gt; 引擎默认。</p>
       </div>
     </section>
+    <section data-view="interact">
+      <div class="card">
+        <h2>发指令</h2>
+        <form class="inline" id="formPrompt">
+          <textarea id="inpPrompt" rows="3" maxlength="8000" placeholder="输入要交给 agent 的任务…"></textarea>
+          <button class="btn" type="submit" id="btnPrompt">发送</button>
+        </form>
+        <p class="note" id="prHint"></p>
+      </div>
+      <div class="card">
+        <h2>待审批</h2>
+        <div id="iaApprovals" class="muted">加载中…</div>
+      </div>
+      <div class="card">
+        <h2>待回答</h2>
+        <div id="iaDialogs" class="muted">加载中…</div>
+      </div>
+    </section>
   </main>
   <nav>
     <button data-tab="overview" class="active"><span class="ico">📊</span>总览</button>
@@ -258,6 +313,7 @@
     <button data-tab="projects"><span class="ico">📁</span>项目</button>
     <button data-tab="sessions"><span class="ico">💬</span>会话</button>
     <button data-tab="engine"><span class="ico">⚙️</span>引擎·模型</button>
+    <button data-tab="interact"><span class="ico">⚡</span>交互</button>
   </nav>
 </div>
 <div id="toast"></div>
@@ -408,9 +464,22 @@ function renderOverview() {
   runEl.classList.toggle("muted", !r);
   $("btnAbort").style.display = r ? "" : "none";
   set("ovQueue", state.queuedCount + " 条排队中");
+  renderAttention();
   set("ovVersion", state.server.version);
   set("ovUptime", elapsed(state.server.uptimeSeconds));
 }
+
+function renderAttention() {
+  const el = $("ovAttention");
+  const parts = [];
+  if (state.pendingApprovals) parts.push(state.pendingApprovals + " 个审批");
+  if (state.pendingDialogs) parts.push(state.pendingDialogs + " 个提问");
+  if (!parts.length) { el.classList.remove("show"); return; }
+  el.textContent = "⚠️ 有 " + parts.join("、") + " 待处理 → 点这里";
+  el.classList.add("show");
+}
+
+$("ovAttention").addEventListener("click", () => showTab("interact"));
 
 // ── rendering: tasks ──────────────────────────────────────────────────
 const STATUS_EMOJI = { done: "✅", error: "❌", aborted: "⏹", running: "▶️" };
@@ -760,6 +829,8 @@ function renderEngines() {
   const box = $("enEngines");
   box.innerHTML = "";
   const sel = state.engine.selected;
+  // Switching needs a bound project (the server answers 400 otherwise).
+  const unbound = !state.project;
   // The effective engine is what actually runs: the session pick, or else the global default.
   const eff = state.engine.effective;
   const mk = (label, active) => {
@@ -772,12 +843,20 @@ function renderEngines() {
   };
   for (const e of ENGINES) {
     const b = mk(e + (e === eff ? " ⚙" : ""), sel === e);
+    b.disabled = unbound;
     b.onclick = () => switchEngine(e);
     box.appendChild(b);
   }
   const follow = mk("跟随全局默认 (" + state.engine.default + ")", sel === null);
+  follow.disabled = unbound;
   follow.onclick = () => switchEngine("default");
   box.appendChild(follow);
+  if (unbound) {
+    const n = document.createElement("p");
+    n.className = "note";
+    n.textContent = "先选择项目";
+    box.appendChild(n);
+  }
 }
 
 function showDshNotice(available) {
@@ -792,6 +871,7 @@ function showDshNotice(available) {
 }
 
 async function switchEngine(value) {
+  if (!state?.project) { toast("先选择项目"); return; }
   const sel = state?.engine.selected;
   if (sel === undefined) return;
   if ((value === "default" && sel === null) || value === sel) { toast("已经是当前设置"); return; }
@@ -813,14 +893,18 @@ function renderModels(list) {
   el.classList.remove("muted");
   if (!list) { el.textContent = "加载中…"; el.classList.add("muted"); return; }
   const selected = state?.model.selected ?? null;
+  // Switching needs a bound project (the server answers 400 otherwise).
+  const unbound = !state?.project;
   const make = (label, value, active) => {
     const b = document.createElement("button");
     b.type = "button";
     b.textContent = (active ? "● " : "") + label;
     b.classList.toggle("on", active);
     b.setAttribute("aria-pressed", String(active));
+    b.disabled = unbound;
     b.onclick = async () => {
       if (active) { toast("已经是当前设置"); return; }
+      if (unbound) { toast("先选择项目"); return; }
       try {
         const r = await api("/model", { method: "POST", body: { model: value } });
         state = r.state;
@@ -862,6 +946,203 @@ async function loadModels() {
   } catch (err) { fail(err, el); }
 }
 
+// ── rendering: interaction (composer / approvals / questions) ────────────
+let sending = false;
+
+function renderComposer() {
+  const bound = !!state?.project;
+  const btn = $("btnPrompt");
+  btn.disabled = !bound || sending;
+  btn.textContent = sending ? "发送中…" : "发送";
+  set("prHint", bound ? "" : "先选择项目");
+}
+
+function renderApprovals(list) {
+  const el = $("iaApprovals");
+  el.innerHTML = "";
+  el.classList.remove("muted");
+  if (!list.length) { el.textContent = "没有待审批"; el.classList.add("muted"); return; }
+  for (const a of list) {
+    const d = document.createElement("div");
+    d.className = "item";
+    d.innerHTML = '<div class="title">' + escapeHtml(a.title) + '</div>' +
+      '<div class="meta">' + escapeHtml(a.toolName) + '</div>' +
+      (a.summary ? '<div class="summary">' + escapeHtml(truncate(a.summary, 400)) + '</div>' : "") +
+      '<div class="actions">' +
+      '<button type="button" data-do="allow">✅ 允许</button>' +
+      '<button type="button" class="no" data-do="deny">❌ 拒绝</button>' +
+      '<button type="button" data-do="always">⭐ 始终允许</button>' +
+      "</div>";
+    d.querySelector(".actions").addEventListener("click", async (ev) => {
+      const b = ev.target.closest("button[data-do]");
+      if (!b) return;
+      for (const x of d.querySelectorAll("button")) x.disabled = true;
+      try {
+        await api("/approvals/resolve", { method: "POST", body: { shortId: a.shortId, action: b.dataset.do } });
+        toast("已处理");
+        haptic();
+      } catch (err) { fail(err, "iaApprovals"); }
+      await loadInteract();
+    });
+    el.appendChild(d);
+  }
+}
+
+/** Pending questions as last returned by the server, keyed by shortId. A tap
+ *  re-renders from the server's reply rather than guessing locally, so the
+ *  selection shown is exactly what a later submit will send. */
+let dialogDrafts = new Map();
+
+function renderDialogs(list) {
+  const el = $("iaDialogs");
+  el.innerHTML = "";
+  el.classList.remove("muted");
+  dialogDrafts = new Map(list.map((d) => [d.shortId, d]));
+  if (!list.length) { el.textContent = "没有待回答的问题"; el.classList.add("muted"); return; }
+  for (const dlg of list) {
+    const box = document.createElement("div");
+    box.className = "item";
+    dlg.questions.forEach((q) => {
+      const w = document.createElement("div");
+      w.className = "q";
+      w.innerHTML = '<div class="head">' + escapeHtml(q.header || "问题 " + (q.index + 1)) + '</div>' +
+        '<div class="text">' + escapeHtml(q.question) + '</div>';
+      const opts = document.createElement("div");
+      opts.className = "opts";
+      q.options.forEach((o) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = o.label;
+        if (o.description) {
+          const sm = document.createElement("small");
+          sm.textContent = o.description;
+          b.appendChild(sm);
+        }
+        const on = q.selected.includes(o.index);
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-pressed", String(on));
+        b.onclick = () => pickOption(dlg, q, o, box);
+        opts.appendChild(b);
+      });
+      w.appendChild(opts);
+      box.appendChild(w);
+    });
+    // A freeform answer is offered only for a single question.
+    if (dlg.questions.length === 1) {
+      const f = document.createElement("div");
+      f.className = "freeform";
+      const t = document.createElement("textarea");
+      t.rows = 1;
+      t.placeholder = "或直接输入文字回答…";
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn secondary";
+      b.textContent = "发送文字";
+      b.onclick = () => sendText(dlg, t, box);
+      f.appendChild(t);
+      f.appendChild(b);
+      box.appendChild(f);
+    }
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const submit = document.createElement("button");
+    submit.type = "button";
+    submit.textContent = "✅ 提交";
+    submit.onclick = () => answerDialog(dlg, { action: "submit" });
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "no";
+    cancel.textContent = "✖️ 取消";
+    cancel.onclick = () => answerDialog(dlg, { action: "cancel" });
+    actions.appendChild(submit);
+    actions.appendChild(cancel);
+    box.appendChild(actions);
+    el.appendChild(box);
+  }
+}
+
+async function pickOption(dlg, q, o, box) {
+  for (const b of box.querySelectorAll("button")) b.disabled = true;
+  try {
+    const r = await api("/dialogs/answer", {
+      method: "POST",
+      body: { shortId: dlg.shortId, action: "select", questionIndex: q.index, optionIndex: o.index },
+    });
+    haptic();
+    // A one-tap answer (single question, single-select) settles the dialog.
+    if (r.result === "answered") { toast("已回答"); await loadInteract(); return; }
+    dialogDrafts.set(dlg.shortId, { shortId: dlg.shortId, questions: r.pending });
+    renderDialogs([...dialogDrafts.values()]);
+  } catch (err) { fail(err, "iaDialogs"); await loadInteract(); }
+}
+
+async function answerDialog(dlg, payload) {
+  try {
+    const r = await api("/dialogs/answer", { method: "POST", body: { shortId: dlg.shortId, ...payload } });
+    toast(r.result === "cancelled" ? "已取消" : "已提交");
+    haptic();
+  } catch (err) { fail(err, "iaDialogs"); }
+  await loadInteract();
+}
+
+async function sendText(dlg, input, box) {
+  const text = input.value.trim();
+  if (!text) { toast("请输入文字"); return; }
+  for (const b of box.querySelectorAll("button")) b.disabled = true;
+  try {
+    await api("/dialogs/answer", { method: "POST", body: { shortId: dlg.shortId, action: "text", text } });
+    toast("已回复");
+    haptic();
+  } catch (err) { fail(err, "iaDialogs"); }
+  await loadInteract();
+}
+
+let loadingInteract = false;
+/** JSON of the questions currently on screen; a poll only re-renders on change. */
+let dialogsSignature = "";
+async function loadInteract() {
+  if (expired || loadingInteract) return;
+  loadingInteract = true;
+  try {
+    const [a, d] = await Promise.all([api("/approvals"), api("/dialogs")]);
+    if (tab !== "interact") return;
+    // Don't wipe a freeform answer the user is typing: only re-render the
+    // questions when their content actually changed since the last poll.
+    const signature = JSON.stringify(d.pending || []);
+    renderComposer();
+    renderApprovals(a.pending || []);
+    if (signature !== dialogsSignature) {
+      dialogsSignature = signature;
+      renderDialogs(d.pending || []);
+    }
+  } catch (err) {
+    if (tab === "interact") fail(err, "iaApprovals");
+  } finally {
+    loadingInteract = false;
+  }
+}
+
+$("formPrompt").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if (!state?.project) { toast("先选择项目"); return; }
+  if (sending) return;
+  const input = $("inpPrompt");
+  const text = input.value.trim();
+  if (!text) { toast("请输入内容"); return; }
+  sending = true;
+  renderComposer();
+  try {
+    const r = await api("/prompt", { method: "POST", body: { text } });
+    toast(r.queued ? "已排队（第 " + r.position + "）" : "已启动");
+    input.value = "";
+    haptic();
+    await loadState();
+  } catch (err) { fail(err, "iaApprovals"); } finally {
+    sending = false;
+    renderComposer();
+  }
+});
+
 function pollTick() {
   if (document.hidden || expired) return;
   loadState();
@@ -869,6 +1150,7 @@ function pollTick() {
   // for some engines) and reset every list's scroll position, so those tabs
   // only refresh their state; they re-read on entry and after a mutation.
   if (tab === "tasks") { loadTasks(); loadLiveTrace(); }
+  if (tab === "interact") loadInteract();
 }
 
 function showTab(name) {
@@ -880,6 +1162,7 @@ function showTab(name) {
   else if (name === "projects") loadProjects();
   else if (name === "sessions") loadSessions();
   else if (name === "engine") { renderEngines(); loadModels(); }
+  else if (name === "interact") loadInteract();
 }
 
 document.querySelector("nav").addEventListener("click", (ev) => {

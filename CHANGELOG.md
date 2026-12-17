@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Telegram Mini App console (P1)**: a new **交互** tab in the mobile console. Send a prompt to the bound project (it goes through the same queue and concurrency gate as a typed message, and reports *started* or *queued*), approve or deny pending tool calls, and answer AskUserQuestion prompts — including a freeform reply. The overview flags pending approvals and questions. New endpoints: `POST /miniapp/api/prompt`, `GET /miniapp/api/approvals`, `POST /miniapp/api/approvals/resolve`, `GET /miniapp/api/dialogs`, `POST /miniapp/api/dialogs/answer`; `/miniapp/api/state` reports `pendingApprovals` and `pendingDialogs`.
 - **Telegram Mini App console (P0)**: a mobile console opened from a **控制台** menu button or the new `/app` command, served at `/app` on the admin port. It shows the current project / engine / model / session, running tasks with a live trace, the queue with wait reasons, recent tasks with their trace, and switches project, engine, model and session.
 - `/miniapp/api/*`: the JSON API behind it. Every request is authenticated against the `X-Telegram-Init-Data` header (HMAC verified per bot token, `auth_date` limited to 24h, user must be in that bot's `allowedUsers`); all reads and writes are scoped to the caller's own `(botId, chatId)`.
 - Config: `miniapp.enabled` / `miniapp.baseUrl` (env `COBOT_MINIAPP_URL` overrides both and enables the feature).

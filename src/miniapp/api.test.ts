@@ -9,6 +9,9 @@ import { Store } from "../store/db.js";
 import { Registry } from "../registry/registry.js";
 import { cleanProjectName, startOfDayMs } from "./api.js";
 import { getVersion } from "../version.js";
+import { approvalManager, type ApprovalCtx } from "../bot/approval.js";
+import { dialogManager } from "../bot/dialog.js";
+import type { PermissionRequest } from "../claude/types.js";
 import type { Config } from "../config.js";
 
 const PORT = 18170;const USER = 123;
@@ -60,13 +63,14 @@ function makeConfig(devRoots: string[]): Config {
 
 type Args = { base: string; store: Store; registry: Registry; roots: string };
 
-async function withServer<T>(fn: (args: Args) => Promise<T>): Promise<T> {
+async function withServer<T>(fn: (args: Args) => Promise<T>, apis?: Map<string, unknown>): Promise<T> {
   const roots = mkdtempSync(join(tmpdir(), "cobot-miniapp-"));
   mkdirSync(join(roots, "Alpha"));
   mkdirSync(join(roots, "beta"));
   const store = new Store(":memory:");
   const registry = new Registry(store);
-  const server = new AdminServer(makeConfig([roots]), store, registry);
+  // Args 4–7 (cronManager, configPath, registries, cronManagers) keep their defaults.
+  const server = new AdminServer(makeConfig([roots]), store, registry, undefined, undefined, undefined, undefined, undefined, apis as never);
   await server.start();
   try {
     return await fn({ base: `http://127.0.0.1:${server.getPort()}`, store, registry, roots });
@@ -96,6 +100,21 @@ async function call(base: string, path: string, init: { method?: string; body?: 
 }
 
 const post = (base: string, path: string, body: unknown) => call(base, path, { body });
+
+const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
+
+/** A pending approval on the process-wide manager, owned by `chatId`. */
+function pendingApproval(api: unknown, chatId: number) {
+  const req: PermissionRequest = {
+    requestId: `miniapp-${Math.random().toString(36).slice(2)}`,
+    toolUseID: "tu-1",
+    toolName: "Bash",
+    input: { command: "rm -rf /tmp/x" },
+    cwd: "/proj",
+  };
+  const ctx: ApprovalCtx = { api: api as never, chatId, indicator: { activity() {} } as never, mode: "interactive", skipTools: new Set(), timeoutMs: 60_000, timeoutAction: "deny" };
+  return { promise: approvalManager.request(req, ctx, new AbortController().signal) };
+}
 
 test("miniapp api: no header → 401 missing; bad signature → 401; user not allowed → 403", async () => {
   await withServer(async ({ base }) => {
@@ -330,6 +349,154 @@ test("admin server: /app serves the Mini App page without auth; / and /admin/api
     assert.equal(status.status, 200);
     // The admin API is not opened by the Mini App surface.
     assert.equal((await fetch(`${base}/admin/api/status`)).status, 401);
+  });
+});
+
+test("miniapp api: state reports the chat's pending approvals and questions", async () => {
+  await withServer(async ({ base }) => {
+    const s = (await call(base, "/miniapp/api/state")).json as { state: Record<string, any> };
+    assert.equal(s.state.pendingApprovals, 0);
+    assert.equal(s.state.pendingDialogs, 0);
+  });
+});
+
+test("miniapp api: POST /prompt — no api → 503; empty, non-string and over-length text → 400", async () => {
+  await withServer(async ({ base }) => {
+    const path = "/miniapp/api/prompt";
+    const noApi = await post(base, path, { text: "hello" });
+    assert.equal(noApi.status, 503);
+    assert.deepEqual(noApi.json, { error: "bot api unavailable" });
+
+    const blank = await post(base, path, { text: "   " });
+    assert.equal(blank.status, 400);
+    assert.match(String((blank.json as any).error), /non-empty/);
+    assert.equal((await post(base, path, { text: 42 })).status, 400);
+    assert.equal((await post(base, path, {})).status, 400);
+    assert.equal((await post(base, path, { text: "x".repeat(8001) })).status, 400);
+  });
+});
+
+test("miniapp api: POST /prompt — unbound → 400, even with a bot api", async () => {
+  const sent: string[] = [];
+  const api = {
+    sendMessage: async (_chat: number, text: string) => {
+      sent.push(text);
+      return { message_id: 1 };
+    },
+  };
+  await withServer(async ({ base, store, registry }) => {
+    const unbound = await post(base, "/miniapp/api/prompt", { text: "hello" });
+    assert.equal(unbound.status, 400);
+    assert.match(String((unbound.json as any).error), /no project bound/);
+    assert.deepEqual(sent, [], "a refused prompt sends nothing to Telegram");
+    assert.equal(registry.queueLength(USER), 0, "and queues nothing");
+  }, new Map([["default", api]]));
+});
+
+test("miniapp api: GET /approvals and /dialogs list this chat's pending items", async () => {
+  await withServer(async ({ base }) => {
+    const approvals = await call(base, "/miniapp/api/approvals");
+    assert.equal(approvals.status, 200);
+    assert.deepEqual(approvals.json, { pending: [] });
+
+    const dialogs = await call(base, "/miniapp/api/dialogs");
+    assert.equal(dialogs.status, 200);
+    assert.deepEqual(dialogs.json, { pending: [] });
+
+    // POST on a GET-only route is not part of the surface.
+    assert.equal((await post(base, "/miniapp/api/approvals", {})).status, 404);
+    assert.equal((await post(base, "/miniapp/api/dialogs", {})).status, 404);
+  });
+});
+
+test("miniapp api: POST /approvals/resolve — unknown shortId → 404; bad action → 400", async () => {
+  await withServer(async ({ base }) => {
+    const path = "/miniapp/api/approvals/resolve";
+    const missing = await post(base, path, { shortId: 424242, action: "allow" });
+    assert.equal(missing.status, 404);
+    assert.ok((missing.json as any).error);
+    assert.equal((await post(base, path, { shortId: 1, action: "yolo" })).status, 400);
+    assert.equal((await post(base, path, { action: "allow" })).status, 400);
+  });
+});
+
+test("miniapp api: POST /dialogs/answer — unknown shortId → 404; bad action → 400", async () => {
+  await withServer(async ({ base }) => {
+    const path = "/miniapp/api/dialogs/answer";
+    const missing = await post(base, path, { shortId: 424242, action: "cancel" });
+    assert.equal(missing.status, 404);
+    assert.ok((missing.json as any).error);
+    assert.equal((await post(base, path, { shortId: 1, action: "nope" })).status, 400);
+    assert.equal((await post(base, path, { action: "cancel" })).status, 400);
+  });
+});
+
+test("miniapp api: a pending approval can be decided from the app", async () => {
+  const edits: string[] = [];
+  const tgApi = {
+    sendMessage: async () => ({ message_id: 11 }),
+    editMessageText: async (_c: number, _m: number, text: string) => {
+      edits.push(text);
+      return {};
+    },
+    deleteMessage: async () => ({}),
+  };
+  const { promise } = pendingApproval(tgApi as never, USER);
+  await tick();
+  await withServer(async ({ base }) => {
+    const list = await call(base, "/miniapp/api/approvals");
+    const pending = (list.json as any).pending;
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].chatId, USER);
+    assert.equal(pending[0].toolName, "Bash");
+    assert.equal(pending[0].summary, "rm -rf /tmp/x");
+
+    assert.equal(((await call(base, "/miniapp/api/state")).json as any).state.pendingApprovals, 1);
+
+    const r = await post(base, "/miniapp/api/approvals/resolve", { shortId: pending[0].shortId, action: "deny" });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json, { ok: true });
+    assert.equal((await promise).behavior, "deny");
+    assert.deepEqual((await call(base, "/miniapp/api/approvals")).json, { pending: [] });
+    // Same shortId twice: the second decision is "not found".
+    assert.equal((await post(base, "/miniapp/api/approvals/resolve", { shortId: pending[0].shortId, action: "allow" })).status, 404);
+  });
+  assert.deepEqual(edits, [], "no bot api is configured here, so the Telegram message is left alone");
+});
+
+test("miniapp api: a pending question can be answered from the app", async () => {
+  const api = { sendMessage: async () => ({ message_id: 12 }), editMessageText: async () => ({}), deleteMessage: async () => ({}) };
+  const promise = dialogManager.ask(
+    {
+      requestId: "miniapp-dialog-" + Math.random().toString(36).slice(2),
+      dialogKind: "ask_user_question",
+      payload: {
+        questions: [{ header: "Lang", question: "Which?", multiSelect: false, options: [{ label: "A" }, { label: "B" }] }],
+      },
+    },
+    { api: api as never, chatId: USER, indicator: { activity() {} } as never, timeoutMs: 60_000 },
+    new AbortController().signal,
+  );
+  await tick();
+  await withServer(async ({ base }) => {
+    const pending = (await call(base, "/miniapp/api/dialogs")).json as any;
+    assert.equal(pending.pending.length, 1);
+    assert.equal(pending.pending[0].questions[0].options[1].label, "B");
+    assert.equal(((await call(base, "/miniapp/api/state")).json as any).state.pendingDialogs, 1);
+
+    // submit with nothing selected: refused, the dialog stays open (400, not 404)
+    const early = await post(base, "/miniapp/api/dialogs/answer", { shortId: pending.pending[0].shortId, action: "submit" });
+    assert.equal(early.status, 400);
+    assert.equal((early.json as any).error, "\u8fd8\u6709\u95ee\u9898\u672a\u4f5c\u7b54");
+    assert.equal(((await call(base, "/miniapp/api/dialogs")).json as any).pending.length, 1);
+
+    const r = await post(base, "/miniapp/api/dialogs/answer", { shortId: pending.pending[0].shortId, action: "text", text: "something else" });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json, { ok: true, result: "answered", pending: null });
+    const res = (await promise) as { behavior: string; result: { response: string } };
+    assert.equal(res.behavior, "completed");
+    assert.equal(res.result.response, "something else");
+    assert.deepEqual((await call(base, "/miniapp/api/dialogs")).json, { pending: [] });
   });
 });
 

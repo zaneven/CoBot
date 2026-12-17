@@ -203,6 +203,29 @@ bootstrap`）执行：
 **已知 UX 缺陷（未修，P1 可处理）**：`/unbind` 之后 `/engine`、`/model` 会返回 400（要重新选项目），
 前端此时仍可点引擎/模型按钮 —— 最好在界面里禁用并提示「先选项目」。
 
+### 5.6 P1 交互相（2026-12-17 已交付第一批）
+
+| 能力 | 端点 | 说明 |
+|---|---|---|
+| 发指令（Composer） | `POST /miniapp/api/prompt` | 走 `submitInteractive`，进同一条队列 + 并发闸门；`{text}` 上限 8000 字；未绑定 400、缺 bot api 503；返回 `{started, queued, position}` |
+| 审批中心 | `GET /miniapp/api/approvals`、`POST /miniapp/api/approvals/resolve` | `ApprovalManager` 新增 `listPending(chatId)` / `resolve(chatId, shortId, action, api?)`；`always` 走 `store.addAlwaysAllow`；决议时若拿到 bot api 会同步改写 Telegram 那条审批消息 |
+| AskUserQuestion | `GET /miniapp/api/dialogs`、`POST /miniapp/api/dialogs/answer` | `DialogManager` 新增 `listPending(chatId)` / `resolve(chatId, shortId, payload, api?)`；`select`/`submit`/`cancel`/`text` 四种动作 |
+| 计数 | `/miniapp/api/state` 追加 `pendingApprovals` / `pendingDialogs` | 总览 tab 有待处理时出提示条，点击跳「交互」tab |
+| 前端 | app.html 第 6 个 tab「⚡ 交互」 | 发指令输入框 + 待审批卡片 + 待回答卡片；另修掉上面那条 P0 缺陷（未绑定时禁用引擎/模型切换） |
+
+验收（2026-12-17）：
+- 门禁：`typecheck` 0 错 / `npm test` **521 pass 0 fail**（P0 时 499，+22）/ `docs:check` 4 pass
+- 公网真实调用：`/approvals`、`/dialogs` → `{pending: []}`；未知 shortId 的 resolve/answer → 404；
+  空文本 `/prompt` → 400；`state` 含新计数字段
+- 端到端：`/project/new` 建临时项目 → `/prompt`「只回复 OK」→ `started: true` → 2s 后 `state.running`
+  出现、`/tasks/live-trace` 有 `init`/`status` 事件 → 4s 后自然 done → 完成后 `/tasks/trace` 返回 4 条事件
+  （`init/status/text/thinking`）→ 恢复原绑定（项目 CoBot / 引擎 dsh / 模型 / session 原值）、删临时目录
+- 浏览器（注入 WebApp stub）：6 个 tab 都在，「交互」tab 渲染出 发指令 + 待审批（没有待审批）+ 待回答（没有待回答的问题）
+
+**待做（P1 第二批）**：对话时间线（按 session 聚合审计）、用量成本看板、cron CRUD。
+**未验证**：真实 Telegram 客户端里的审批/提问点击（需要让一个 interactive 模式任务真的挂起等审批），
+真机样式。
+
 ---
 
 ## 6. 实施阶段与验收口径
