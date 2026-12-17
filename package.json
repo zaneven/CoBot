@@ -1,6 +1,6 @@
 {
   "name": "cobot",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Telegram bot that schedules and interacts with locally-active Claude Code conversations via the Claude Agent SDK.",
   "type": "module",
