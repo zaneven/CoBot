@@ -86,7 +86,7 @@ export function decodeSessionLog(buf: Buffer): Array<Record<string, unknown>> {
 }
 
 /** Find the newest log file of one session directory. */
-function newestLog(dir: string): string | undefined {
+export function newestLog(dir: string): string | undefined {
   if (!existsSync(dir)) return undefined;
   let best: { path: string; mtime: number } | undefined;
   for (const name of readdirSync(dir)) {

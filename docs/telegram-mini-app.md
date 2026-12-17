@@ -238,7 +238,16 @@ bootstrap`）执行：
 **双向同步（2026-12-17 实测）**：Bot 发起的任务本来就落进 Claude 的 transcript（`~/.claude/projects/<slug>/<sid>.jsonl`），
 本地 `claude --resume` 能看到（实测 `listSessions(dir=miniapp-smoke-76568)` 里列得出 bot 起的会话 `85a8de60`，
 标题「测试只回复OK指令」）；反过来本地起的会话在 App 的「引擎会话」列表 + 摘要视图也能看到。
-其它引擎（opencode / agy / dsh）暂未读各自的会话文件，仍走 audit。
+**dsh 也读本地会话文件（2026-12-17 追加）**：`src/dsh/transcript.ts` 读 `$DSH_HOME/sessions/<编码cwd>/<sessionId>/session.vN.jsonl(.zstd)`
+（复用 `decodeSessionLog` 多 frame zstd 解码），只认 `user/message` 且 `data.source.kind === "user"` 开新轮
+（`runtime-context` / `time-context` / `skill-catalog` / `tool-jobs` / `agent-message` / `plugin:dsh-client-auto-continue` 等
+合成来源全部忽略），assistant 只取 `assistant/message` → `data.message.content` 里 `type === "text"` 的块
+（`reasoning`、`tool_use` 丢弃）；按 `seq` 排序；sessionId 允许裸 UUID 或 `session-<uuid>`（正则校验，防路径穿越）；
+>32MB 的日志直接返回 null（压缩文件不能截尾解）。`/summary` 现在按「chat 绑定的引擎」挑读取器：
+`dsh` → dsh reader，其余 → Claude reader（opencode / agy 没有专属 reader，找不到文件就回退 audit）。
+实测：`session-1c72060b…` 读出 5 轮真实问答、`session-ccd20cc7…`（绑定切 dsh 后走 `/summary`）返回
+`source: "transcript"`，测试后绑定已还原为 `claude` + 原 sessionId。
+其它引擎（opencode / agy）暂未读各自的会话文件，仍走 audit。
 
 验收（2026-12-17）：
 - 门禁：`typecheck` 0 错 / `npm test` **533 pass 0 fail**（521 → +12）/ `docs:check` 4 pass

@@ -9,6 +9,7 @@ import type { Registry } from "../registry/registry.js";
 import { describeWaitReason, parseWaitReason } from "../registry/concurrency.js";
 import { findAgentSession, listAgentModels, listAgentSessions, listAllAgentSessions } from "../driver/index.js";
 import { readClaudeTranscript, type TranscriptTurn } from "../claude/transcript.js";
+import { readDshTranscript } from "../dsh/transcript.js";
 import { probeDshExecutable } from "../dsh/driver.js";
 import cron from "node-cron";
 import type { Api } from "grammy";
@@ -41,8 +42,9 @@ export interface MiniAppDeps {
   apiFor?: (botId: string) => Api | undefined;
   /** The cron manager of a bot, to add / toggle / remove scheduled jobs. */
   cronFor?: (botId: string) => CronManager | undefined;
-  /** Reads the engine's local session transcript for `GET /summary`; defaults to the Claude
-   *  Code reader. Tests inject a stub so they never depend on a real `~/.claude`. */
+  /** Reads the local session transcript for `GET /summary`, for the chat's engine; defaults
+   *  to the Claude Code reader, or the dsh one when the chat is bound to dsh. Tests inject a
+   *  stub so they never depend on a real `~/.claude` or `~/.dsh`. */
   readTranscript?: typeof readClaudeTranscript;
 }
 
@@ -549,7 +551,12 @@ export function createMiniAppRouter(deps: MiniAppDeps): MiniAppRouter {
               // log alone only knows the Bot's. The transcript wins whenever it has content.
               let transcript: TranscriptTurn[] | null = null;
               try {
-                transcript = (deps.readTranscript ?? readClaudeTranscript)(sessionId, { maxTurns: limit, maxReplyChars: SUMMARY_REPLY_CHARS });
+                // Same engine as GET /sessions. Only Claude Code and dsh have a local
+                // transcript reader; the other engines try the Claude Code one and fall
+                // back to the audit log when it finds nothing.
+                const engine = ctx.scoped.getBinding(ctx.chatId)?.engine ?? ctx.config.backend;
+                const reader = deps.readTranscript ?? (engine === "dsh" ? readDshTranscript : readClaudeTranscript);
+                transcript = reader(sessionId, { maxTurns: limit, maxReplyChars: SUMMARY_REPLY_CHARS });
               } catch { /* unreadable transcript: fall through to the audit log */ }
               if (transcript && transcript.length > 0) {
                 const audit: AuditMeta[] = auditRows.map((a) => ({

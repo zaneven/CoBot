@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { mkdtempSync, mkdirSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import zlib from "node:zlib";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { AdminServer, isLoopbackAddress, resolveClientIp } from "../admin/server.js";
@@ -786,6 +787,57 @@ test("miniapp api: GET /summary reads the engine transcript when there is one an
     assert.equal(broken.source, "audit");
     assert.equal(broken.turns[0].reply, "FROM_TRACE");
   }, undefined, { readTranscript });
+});
+
+test("miniapp api: GET /summary reads the dsh log of a chat bound to dsh, without a reader override", async () => {
+  const DSH_SID = "2a9d4e6f-1b3c-4d5e-8f70-123456789abc";
+  const dshHome = mkdtempSync(join(tmpdir(), "cobot-miniapp-dsh-"));
+  const sessionDir = join(dshHome, "sessions", "--tmp-proj--", DSH_SID);
+  mkdirSync(sessionDir, { recursive: true });
+  const records = [
+    { type: "user/message", time: 1700000000000, seq: 1, data: { content: [{ type: "text", text: "DSH_PROMPT_ONE" }], source: { kind: "user" } } },
+    { type: "assistant/message", time: 1700000001000, seq: 2, data: { message: { content: [{ type: "text", text: "DSH_REPLY_ONE" }] } } },
+    { type: "user/message", time: 1700000002000, seq: 3, data: { content: [{ type: "text", text: "SYNTHETIC_CONTEXT" }], source: { kind: "runtime-context" } } },
+    { type: "assistant/message", time: 1700000003000, seq: 4, data: { message: { content: [{ type: "reasoning", text: "DSH_REASONING" }, { type: "text", text: "DSH_REPLY_ONE_B" }] } } },
+    { type: "user/message", time: 1700000004000, seq: 5, data: { content: [{ type: "text", text: "DSH_PROMPT_TWO" }], source: { kind: "user" } } },
+    { type: "assistant/message", time: 1700000005000, seq: 6, data: { message: { content: [{ type: "text", text: "DSH_REPLY_TWO" }] } } },
+  ];
+  // Compressed like a real dsh log when Node can compress, else plain JSONL.
+  const text = records.map((r) => JSON.stringify(r) + "\n").join("");
+  const zstd = (zlib as unknown as { zstdCompressSync?: (b: Buffer) => Buffer }).zstdCompressSync;
+  writeFileSync(join(sessionDir, "session.v4.jsonl.zstd"), zstd ? zstd(Buffer.from(text)) : Buffer.from(text));
+
+  const previousHome = process.env.DSH_HOME;
+  process.env.DSH_HOME = dshHome;
+  try {
+    await withServer(async ({ base, store, roots }) => {
+      store.upsertBinding(USER, join(roots, "Alpha"), null);
+      store.setEngine(USER, "dsh");
+
+      const d = (await call(base, "/miniapp/api/summary?sessionId=" + DSH_SID)).json as any;
+      assert.equal(d.source, "transcript");
+      assert.equal(d.limit, 8);
+      assert.deepEqual(d.turns.map((t: any) => [t.prompt, t.reply, t.startedAt, t.truncated]), [
+        // A user message dsh wrote itself starts no turn: its answer joins the previous one.
+        ["DSH_PROMPT_ONE", "DSH_REPLY_ONE\n\nDSH_REPLY_ONE_B", 1700000000000, false],
+        ["DSH_PROMPT_TWO", "DSH_REPLY_TWO", 1700000004000, false],
+      ]);
+      assert.ok(!JSON.stringify(d).includes("SYNTHETIC_") && !JSON.stringify(d).includes("DSH_REASONING"));
+
+      // The same id under another engine is not looked up in the dsh logs: no Claude Code
+      // transcript either, so the audit log answers.
+      store.setEngine(USER, "claude");
+      const claude = (await call(base, "/miniapp/api/summary?sessionId=" + DSH_SID)).json as any;
+      assert.equal(claude.source, "audit");
+      // Back to the default engine (the config's), same result.
+      store.setEngine(USER, null);
+      assert.equal(((await call(base, "/miniapp/api/summary?sessionId=" + DSH_SID)).json as any).source, "audit");
+    });
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previousHome;
+    rmSync(dshHome, { recursive: true, force: true });
+  }
 });
 
 test("miniapp api: an unparsable tools column yields an empty tool list", async () => {
