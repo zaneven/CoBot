@@ -8,6 +8,7 @@ import type { Store } from "../store/db.js";
 import type { Registry } from "../registry/registry.js";
 import { describeWaitReason, parseWaitReason } from "../registry/concurrency.js";
 import { findAgentSession, listAgentModels, listAgentSessions, listAllAgentSessions } from "../driver/index.js";
+import { readClaudeTranscript, type TranscriptTurn } from "../claude/transcript.js";
 import { probeDshExecutable } from "../dsh/driver.js";
 import cron from "node-cron";
 import type { Api } from "grammy";
@@ -40,6 +41,9 @@ export interface MiniAppDeps {
   apiFor?: (botId: string) => Api | undefined;
   /** The cron manager of a bot, to add / toggle / remove scheduled jobs. */
   cronFor?: (botId: string) => CronManager | undefined;
+  /** Reads the engine's local session transcript for `GET /summary`; defaults to the Claude
+   *  Code reader. Tests inject a stub so they never depend on a real `~/.claude`. */
+  readTranscript?: typeof readClaudeTranscript;
 }
 
 export interface MiniAppRouter {
@@ -164,6 +168,44 @@ function textReplyOf(events: readonly { eventType: string; eventData: string }[]
   return reply.length > maxChars
     ? { reply: reply.slice(0, maxChars) + "…", truncated: true }
     : { reply, truncated: false };
+}
+
+/** A prompt as the audit log and the engine transcript would spell it: same text, any whitespace. */
+function normalizePrompt(prompt: string | null | undefined): string {
+  return (prompt ?? "").replace(/\s+/g, " ").trim();
+}
+
+interface AuditMeta {
+  id: string;
+  prompt: string;
+  status: string;
+  engine: string | null;
+  model: string | null;
+}
+
+/**
+ * Finds the audit row behind a transcript turn, so the turn can show how the Bot's task for it
+ * ended and on which engine and model.
+ *
+ * The two prompts are not equal: the Bot appends its own instructions to the prompt it sends,
+ * so the transcript's text is the audit prompt plus a tail. One prompt starting with the other
+ * is a match; each audit row is used at most once. Turns started outside the Bot (a local
+ * Claude Code session) match nothing.
+ */
+function auditMetaFor(prompt: string, audit: AuditMeta[], used: boolean[]): Omit<AuditMeta, "prompt"> | null {
+  const needle = normalizePrompt(prompt);
+  if (!needle) return null;
+  for (let i = 0; i < audit.length; i++) {
+    if (used[i]) continue;
+    const haystack = normalizePrompt(audit[i]!.prompt);
+    if (!haystack) continue;
+    if (needle.startsWith(haystack) || haystack.startsWith(needle)) {
+      used[i] = true;
+      const a = audit[i]!;
+      return { id: a.id, status: a.status, engine: a.engine, model: a.model };
+    }
+  }
+  return null;
 }
 
 /** The tool names behind an audit row's JSON `tools` column; `[]` when unparsable. */
@@ -502,7 +544,39 @@ export function createMiniAppRouter(deps: MiniAppDeps): MiniAppRouter {
               if (!sessionId) throw new MiniAppHttpError(400, "missing sessionId");
               const limit = clampInt(url.searchParams.get("limit"), DEFAULT_SUMMARY_TURNS, 1, MAX_SUMMARY_TURNS);
               // Same scope and oldest-first order as /conversation; only the text reply is kept per turn.
-              const turns = deps.store.listAuditBySession(ctx.chatId, sessionId, limit, ctx.auth.botId).map((a) => {
+              const auditRows = deps.store.listAuditBySession(ctx.chatId, sessionId, limit, ctx.auth.botId);
+              // The engine's own transcript also covers turns the Bot did not start; the audit
+              // log alone only knows the Bot's. The transcript wins whenever it has content.
+              let transcript: TranscriptTurn[] | null = null;
+              try {
+                transcript = (deps.readTranscript ?? readClaudeTranscript)(sessionId, { maxTurns: limit, maxReplyChars: SUMMARY_REPLY_CHARS });
+              } catch { /* unreadable transcript: fall through to the audit log */ }
+              if (transcript && transcript.length > 0) {
+                const audit: AuditMeta[] = auditRows.map((a) => ({
+                  id: a.id, prompt: a.prompt, status: a.status, engine: a.engine ?? null, model: a.model ?? null,
+                }));
+                const used = audit.map(() => false);
+                json(res, 200, {
+                  sessionId,
+                  limit,
+                  source: "transcript",
+                  turns: transcript.map((t) => {
+                    const meta = auditMetaFor(t.prompt, audit, used);
+                    return {
+                      prompt: t.prompt,
+                      reply: t.reply,
+                      truncated: t.truncated,
+                      startedAt: t.startedAt,
+                      status: meta?.status ?? null,
+                      engine: meta?.engine ?? null,
+                      model: meta?.model ?? null,
+                      id: meta?.id ?? null,
+                    };
+                  }),
+                });
+                return;
+              }
+              const turns = auditRows.map((a) => {
                 const { reply, truncated } = textReplyOf(deps.store.getTraceEvents(a.id), SUMMARY_REPLY_CHARS);
                 return {
                   id: a.id,
@@ -516,7 +590,7 @@ export function createMiniAppRouter(deps: MiniAppDeps): MiniAppRouter {
                   truncated,
                 };
               });
-              json(res, 200, { sessionId, limit, turns });
+              json(res, 200, { sessionId, limit, source: "audit", turns });
             });
             return true;
           }

@@ -7,7 +7,8 @@ import { join, resolve } from "node:path";
 import { AdminServer, isLoopbackAddress, resolveClientIp } from "../admin/server.js";
 import { Store } from "../store/db.js";
 import { Registry } from "../registry/registry.js";
-import { cleanProjectName, startOfDayMs } from "./api.js";
+import { cleanProjectName, startOfDayMs, type MiniAppDeps } from "./api.js";
+import type { TranscriptTurn } from "../claude/transcript.js";
 import { getVersion } from "../version.js";
 import { approvalManager, type ApprovalCtx } from "../bot/approval.js";
 import { dialogManager } from "../bot/dialog.js";
@@ -63,7 +64,8 @@ function makeConfig(devRoots: string[]): Config {
 
 type Args = { base: string; store: Store; registry: Registry; roots: string };
 
-async function withServer<T>(fn: (args: Args) => Promise<T>, apis?: Map<string, unknown>): Promise<T> {
+/** `extraDeps` overrides individual Mini App deps (the transcript reader in tests). */
+async function withServer<T>(fn: (args: Args) => Promise<T>, apis?: Map<string, unknown>, extraDeps: Partial<MiniAppDeps> = {}): Promise<T> {
   const roots = mkdtempSync(join(tmpdir(), "cobot-miniapp-"));
   mkdirSync(join(roots, "Alpha"));
   mkdirSync(join(roots, "beta"));
@@ -71,6 +73,7 @@ async function withServer<T>(fn: (args: Args) => Promise<T>, apis?: Map<string, 
   const registry = new Registry(store);
   // Args 4–7 (cronManager, configPath, registries, cronManagers) keep their defaults.
   const server = new AdminServer(makeConfig([roots]), store, registry, undefined, undefined, undefined, undefined, undefined, apis as never);
+  Object.assign((server as unknown as { miniappDeps: MiniAppDeps }).miniappDeps, extraDeps);
   await server.start();
   try {
     return await fn({ base: `http://127.0.0.1:${server.getPort()}`, store, registry, roots });
@@ -712,13 +715,77 @@ test("miniapp api: GET /summary keeps only the text replies of a session's lates
     assert.equal(((await call(base, "/miniapp/api/summary?sessionId=" + sid + "&limit=0")).json as any).turns.length, 1);
 
     // An unknown session is an empty summary, never an error.
-    assert.deepEqual((await call(base, "/miniapp/api/summary?sessionId=unknown")).json, { sessionId: "unknown", limit: 8, turns: [] });
+    assert.deepEqual((await call(base, "/miniapp/api/summary?sessionId=unknown")).json, { sessionId: "unknown", limit: 8, source: "audit", turns: [] });
     assert.equal((await post(base, "/miniapp/api/summary", {})).status, 404);
     // /conversation is untouched: it still lists every turn's tools and no reply.
     const conv = (await call(base, "/miniapp/api/conversation?sessionId=" + sid)).json as any;
     assert.equal(conv.turns.length, 4);
     assert.ok(!JSON.stringify(conv).includes("reply"));
   });
+});
+
+test("miniapp api: GET /summary reads the engine transcript when there is one and falls back to the audit log", async () => {
+  // The stub stands in for ~/.claude/projects/<slug>/<sessionId>.jsonl.
+  const SID = "0f0e0d0c-0b0a-4908-8706-050403020100";
+  let transcripts = new Map<string, TranscriptTurn[] | null>();
+  const readTranscript: NonNullable<MiniAppDeps["readTranscript"]> = (sessionId, opts) => {
+    assert.ok(["s-audit", SID].includes(sessionId), "only sessions that are asked for are read");
+    assert.equal(opts.maxReplyChars, 1500);
+    const turns = transcripts.get(sessionId);
+    return turns ? turns.slice(-opts.maxTurns) : null;
+  };
+  await withServer(async ({ base, store }) => {
+    const ev = (eventType: string, data: unknown) => ({ eventType, eventData: JSON.stringify(data) });
+    // Two Bot tasks in the transcript session: their audit prompts are the transcript prompts
+    // without the Bot's appended instructions.
+    store.insertAudit(auditRow("tx1", { sessionId: SID, prompt: "fix the login bug", startedAt: 1000, endedAt: 2000, engine: "claude", model: "claude-x" }), "default");
+    store.insertTraceEvents("tx1", [ev("text", { content: "FROM_TRACE" })]);
+    store.insertAudit(auditRow("tx2", { sessionId: SID, prompt: "now add a test", startedAt: 3000, endedAt: 4000, status: "error" }), "default");
+    // A Bot session with no transcript file: the audit log still answers.
+    store.insertAudit(auditRow("tx-audit", { sessionId: "s-audit", prompt: "audit only", startedAt: 5000, endedAt: 6000 }), "default");
+    store.insertTraceEvents("tx-audit", [ev("text", { content: "AUDIT_REPLY" })]);
+
+    transcripts.set(SID, [
+      { prompt: "fix the login bug", reply: "local reply one", startedAt: 1000, truncated: false },
+      { prompt: "what does this project do?", reply: "a local Claude Code turn", startedAt: 2500, truncated: false },
+      { prompt: "now add a   test", reply: "x".repeat(1501), startedAt: 3000, truncated: true },
+    ]);
+    const d = (await call(base, "/miniapp/api/summary?sessionId=" + SID)).json as any;
+    assert.equal(d.source, "transcript");
+    assert.equal(d.limit, 8);
+    assert.equal(d.turns.length, 3, "turns the Bot did not start are listed too");
+    const [t1, t2, t3] = d.turns;
+    assert.deepEqual(Object.keys(t1).sort(), ["engine", "id", "model", "prompt", "reply", "startedAt", "status", "truncated"]);
+    // Prompt matched (the audit prompt is the transcript prompt with other whitespace).
+    assert.deepEqual([t1.prompt, t1.reply, t1.status, t1.engine, t1.model, t1.id], ["fix the login bug", "local reply one", "done", "claude", "claude-x", "tx1"]);
+    // A local turn: nothing to match, so no status / engine / model / id.
+    assert.deepEqual([t2.status, t2.engine, t2.model, t2.id], [null, null, null, null]);
+    assert.equal(t2.startedAt, 2500);
+    assert.deepEqual([t3.status, t3.engine, t3.model, t3.id], ["error", null, null, "tx2"]);
+    assert.equal(t3.truncated, true);
+    assert.ok(!JSON.stringify(d).includes("FROM_TRACE"), "the audit reply is not shown when the transcript has the turn");
+
+    // The limit is passed on to the transcript reader, which keeps the newest turns.
+    const two = (await call(base, "/miniapp/api/summary?sessionId=" + SID + "&limit=2")).json as any;
+    assert.equal(two.turns.length, 2);
+    assert.deepEqual(two.turns.map((t: any) => [t.prompt, t.id]), [["what does this project do?", null], ["now add a   test", "tx2"]]);
+
+    // No transcript file → the audit log, as before.
+    const a = (await call(base, "/miniapp/api/summary?sessionId=s-audit")).json as any;
+    assert.equal(a.source, "audit");
+    assert.equal(a.turns[0].reply, "AUDIT_REPLY");
+    assert.deepEqual(Object.keys(a.turns[0]).sort(), ["endedAt", "engine", "id", "model", "prompt", "reply", "startedAt", "status", "truncated"]);
+
+    // A transcript file without any text is the same as no file.
+    transcripts.set(SID, []);
+    assert.equal(((await call(base, "/miniapp/api/summary?sessionId=" + SID)).json as any).source, "audit");
+
+    // A reader that throws is not an error for the client.
+    transcripts.set(SID, null);
+    const broken = (await call(base, "/miniapp/api/summary?sessionId=" + SID)).json as any;
+    assert.equal(broken.source, "audit");
+    assert.equal(broken.turns[0].reply, "FROM_TRACE");
+  }, undefined, { readTranscript });
 });
 
 test("miniapp api: an unparsable tools column yields an empty tool list", async () => {

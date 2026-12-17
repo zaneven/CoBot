@@ -233,7 +233,12 @@ bootstrap`）执行：
 | 对话记录 | `GET /miniapp/api/conversations`、`GET /miniapp/api/conversation?sessionId=&limit=` | 新 store 查询 `listConversationSessions(chatId, botId, limit)` / `listAuditBySession(chatId, sessionId, limit, botId)` / `countAuditWithoutSession`；会话 tab 加「引擎会话 / 对话记录」分段；时间线每轮带 engine/model/耗时/成本/tokens/ctx，可展开 `tasks/trace` |
 | 用量与成本 | `GET /miniapp/api/usage?days=7` | 口径 = **整 bot**（`scope: "bot"`，同 `/admin/api/stats`）；today/range/daily/byEngine/byModel/tools；总览 tab 底部卡片，今日/7天/30天切换 + 纯 CSS 柱状图，30s 节流 |
 | 定时任务 CRUD | `GET/POST /miniapp/api/cron`、`POST /miniapp/api/cron/toggle`、`POST /miniapp/api/cron/delete` | 新增 `cronFor(botId)`（接 `AdminServer.managerFor`）；add 需先绑定项目 + cron 表达式校验；toggle/delete 先做归属校验（不属于本 chat → 404）；任务 tab 底部区块（列表/启停/删除/新建） |
-| 会话摘要 | `GET /miniapp/api/summary?sessionId=&limit=`（默认 8，1..20） | 只要「用户提示词 + agent 的文字回复」：取 `listAuditBySession` 的最近 N 轮，每轮只读 `eventType === "text"` 的 trace 事件、取 `content` 拼 `"\n\n"`，`tool` / `toolResult` / `thinking` / `init` / `status` / `todos` 一律不返回；单轮上限 1500 字，超出截断并给 `truncated: true`。会话 tab 的两个列表（引擎会话 / 对话记录）每行右侧加 44×44 图标按钮 → 摘要视图（`#seSummary`，新→旧，`white-space: pre-wrap`），返回按钮与 `tg.BackButton` 回到来源分段；列表轮询在摘要视图打开时暂停（gate） |
+| 会话摘要 | `GET /miniapp/api/summary?sessionId=&limit=`（默认 8，1..20） | **两路来源**：先读本地引擎会话文件（`src/claude/transcript.ts` 遍历 `~/.claude/projects/*/<sessionId>.jsonl` 自己解析 JSONL —— 不用 SDK 的 `getSessionMessages()`，它按 `dir` 推 slug，跟本机实际目录名大小写不一致，实测常返回 0 条），命中就用 transcript（`source: "transcript"`），并继续按「prompt 归一化前缀匹配」从 audit 行补 `status/engine/model/id`（匹配不上为 null）；transcript 不存在则回退 audit（`source: "audit"`）。解析规则：忽略 `isSidechain`、忽略 `user` 里的 `tool_result` 块、剥 `<system-reminder>`、助理只取 `text` 块 `"\n\n"` 拼接；**合成 user 消息不计为新轮次**（`This session is being continued from…`、`<local-command-caveat>`、`<command-name>`/`<command-message>`、`Base directory for this skill:`、`[Image: original NxM…` ），其后的 assistant 文字并入上一轮。sessionId 必须是 UUID（防路径穿越）；>32MB 的文件只读尾部 32MB；单轮上限 1500 字并给 `truncated`。会话 tab 的两个列表每行右侧 44×44 图标按钮 → 摘要视图（`#seSummary`，新→旧 + 「内容来自本地会话文件」note），无 status 的轮次不渲染徽标；返回按钮与 `tg.BackButton` 回到来源分段；摘要打开时列表轮询暂停 |
+
+**双向同步（2026-12-17 实测）**：Bot 发起的任务本来就落进 Claude 的 transcript（`~/.claude/projects/<slug>/<sid>.jsonl`），
+本地 `claude --resume` 能看到（实测 `listSessions(dir=miniapp-smoke-76568)` 里列得出 bot 起的会话 `85a8de60`，
+标题「测试只回复OK指令」）；反过来本地起的会话在 App 的「引擎会话」列表 + 摘要视图也能看到。
+其它引擎（opencode / agy / dsh）暂未读各自的会话文件，仍走 audit。
 
 验收（2026-12-17）：
 - 门禁：`typecheck` 0 错 / `npm test` **533 pass 0 fail**（521 → +12）/ `docs:check` 4 pass

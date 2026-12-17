@@ -1429,6 +1429,16 @@ function renderSummary(sessionId, d) {
   el.innerHTML = "";
   el.classList.remove("muted");
   const turns = d.turns || [];
+  // A line under the title, only when the summary needs one; removed otherwise.
+  const title = $("sumTitle");
+  title.nextElementSibling?.id === "sumNote" && title.nextElementSibling.remove();
+  if (d.source === "transcript") {
+    const note = document.createElement("div");
+    note.id = "sumNote";
+    note.className = "note";
+    note.textContent = "内容来自本地会话文件，含本地 Claude 对话";
+    title.after(note);
+  }
   if (!turns.length) {
     el.appendChild(emptyNode("这个会话还没有对话记录", "chat"));
     return;
@@ -1438,8 +1448,9 @@ function renderSummary(sessionId, d) {
     const card = document.createElement("div");
     card.className = "turn";
     if (DATA_ST.has(t.status)) card.dataset.status = t.status;
-    const facts = [relTime(t.startedAt), t.engine, t.model].filter(Boolean).join(" · ");
-    card.innerHTML = '<div class="item"><div class="title">' + statusBadge(t.status) +
+    // A turn the Bot did not start has no time, engine or model to show.
+    const facts = [t.startedAt ? relTime(t.startedAt) : "", t.engine, t.model].filter(Boolean).join(" · ");
+    card.innerHTML = '<div class="item"><div class="title">' + (t.status ? statusBadge(t.status) : "") +
       escapeHtml(truncate(t.prompt || "(无提示词)", 120)) + "</div>" +
       '<div class="meta">' + escapeHtml(facts) + "</div></div>";
     const body = document.createElement("div");
