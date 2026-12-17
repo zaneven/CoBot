@@ -17,156 +17,221 @@
     --button-text: var(--tg-theme-button-text-color, #fff);
     --destructive: var(--tg-theme-destructive-text-color, #e53935);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
+    /* CoBot's own layer on top of the theme: hairlines and status colours. */
+    --line: var(--tg-theme-hint-color, #7c7c80);
+    --line: color-mix(in srgb, var(--text) 14%, transparent);
+    --line-strong: var(--tg-theme-hint-color, #7c7c80);
+    --line-strong: color-mix(in srgb, var(--text) 30%, transparent);
+    --ok: #2a8349;             /* done; swapped for dark schemes just below */
+    --run: var(--button);      /* running */
+    --err-bg: color-mix(in srgb, var(--destructive) 14%, var(--bg));
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Noto Sans SC", sans-serif;
+    --font-display: "DIN Alternate", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+    --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   }
+  [data-scheme="dark"] { --ok: #6ccf90; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; height: 100%; }
   body {
     background: var(--bg); color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Noto Sans SC", sans-serif;
+    font-family: var(--font);
     font-size: 15px; line-height: 1.45;
+    font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
   }
-  #app { display: flex; flex-direction: column; min-height: 100%; min-height: 100dvh; }
+  :focus-visible { outline: 2px solid var(--button); outline-offset: 2px; }
+  .ic { width: 1em; height: 1em; flex: none; vertical-align: -.15em; }
+  #app { display: flex; flex-direction: column; width: 100%; max-width: 600px; margin: 0 auto; min-height: 100%; min-height: 100dvh; }
   header {
     position: sticky; top: 0; z-index: 5;
-    display: flex; align-items: center; justify-content: space-between;
-    padding: calc(env(safe-area-inset-top, 0px) + 10px) 14px 10px;
-    background: var(--bg); border-bottom: 1px solid var(--secondary-bg);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: calc(env(safe-area-inset-top, 0px) + 12px) 16px 12px;
+    background: var(--bg); border-bottom: 1px solid var(--line);
   }
-  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
-  header .sub { font-size: 12px; color: var(--hint); }
+  header .titles { min-width: 0; }
+  header h1 { font-family: var(--font-display); font-size: 22px; line-height: 1.15; margin: 0; font-weight: 700; letter-spacing: -.01em; }
+  header .sub { display: block; font-size: 13px; line-height: 18px; margin-top: 3px; color: var(--hint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .iconbtn {
+    flex: none; display: inline-flex; align-items: center; justify-content: center;
+    width: 40px; height: 40px; padding: 0; border: 1px solid var(--line-strong); border-radius: 12px;
+    background: transparent; color: var(--hint); cursor: pointer; font-size: 18px;
+    transition: transform .15s, color .15s, border-color .15s;
+  }
+  .iconbtn .ic { vertical-align: 0; }
 
-  #banner { display: none; padding: 10px 14px; font-size: 13px; background: var(--destructive); color: #fff; }
-  #banner.show { display: block; }
+  #banner { display: none; align-items: center; gap: 8px; padding: 12px 16px; background: var(--err-bg); color: var(--destructive); border-bottom: 1px solid var(--destructive); }
+  #banner .ic { width: 18px; height: 18px; vertical-align: 0; }
+  #banner span { font-size: 14px; line-height: 20px; }
+  #banner.show { display: flex; }
 
-  main { flex: 1; padding: 12px 14px calc(16px + var(--safe-bottom)); }
+  main { flex: 1; min-width: 0; padding: 2px 16px calc(80px + var(--safe-bottom)); }
   [data-view] { display: none; }
   [data-view].active { display: block; }
 
   nav {
     position: sticky; bottom: 0; z-index: 5; display: flex;
-    background: var(--secondary-bg);
-    padding-bottom: var(--safe-bottom);
+    background: var(--bg); border-top: 1px solid var(--line);
+    padding: 5px 2px calc(4px + var(--safe-bottom));
   }
   nav button {
-    flex: 1; min-height: 48px; border: 0; background: transparent; color: var(--hint);
-    font: inherit; font-size: 11px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    flex: 1; min-width: 0; min-height: 54px; border: 0; background: transparent; color: var(--hint);
+    font: inherit; font-size: 11px; line-height: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    position: relative; border-radius: 10px; cursor: pointer;
+    transition: color .15s, transform .15s;
   }
-  nav button .ico { font-size: 20px; line-height: 1; }
-  nav button.active { color: var(--link); }
+  nav button .ic { width: 22px; height: 22px; vertical-align: 0; }
+  nav button.active { color: var(--link); font-weight: 600; }
+  nav button.active::before {
+    content: ""; position: absolute; top: -5px; left: 50%; width: 20px; height: 3px; margin-left: -10px;
+    border-radius: 0 0 3px 3px; background: var(--link);
+  }
+  /* Unread marker: something is waiting for a decision on the 交互 tab. */
+  nav button.alert::after {
+    content: ""; position: absolute; top: 5px; left: calc(50% + 7px); width: 8px; height: 8px;
+    border-radius: 50%; background: var(--destructive); box-shadow: 0 0 0 2px var(--bg);
+  }
 
-  .card {
-    background: var(--secondary-bg); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px;
+  /* Groups sit on the page background: a titled rule and whitespace divide
+     them, not stacked boxes. Only "surface" things (inputs, list rows, the
+     live trace) get a tinted background. */
+  .card { padding: 18px 0 4px; border-top: 1px solid var(--line); margin: 0; }
+  [data-view] > .card:first-of-type, #seEngine > .card:first-child, #seHistory > .card:first-child { border-top: 0; padding-top: 6px; }
+  .card h2 {
+    display: flex; align-items: center; gap: 10px; font-size: 16px; line-height: 22px; margin: 0 0 8px; font-weight: 600; color: var(--text);
   }
-  .card h2 { font-size: 13px; margin: 0 0 8px; font-weight: 600; color: var(--hint); text-transform: uppercase; letter-spacing: .02em; }
-  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 32px; }
-  .row .k { color: var(--hint); flex: none; }
-  .row .v { text-align: right; word-break: break-all; }
+  .card h2::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  .card h2 > .ic { width: 18px; height: 18px; color: var(--hint); }
+  .card h2 .hsub { font-size: 13px; font-weight: 400; color: var(--hint); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 34px; }
+  .row + .row { border-top: 1px solid var(--line); }
+  .card > .row:last-child { padding-bottom: 8px; }
+  .row .k { color: var(--hint); flex: none; font-size: 14px; }
+  .row .v { text-align: right; overflow-wrap: anywhere; min-width: 0; }
+  .row .main { flex: 1; min-width: 0; }
+  .row .sub { flex: none; font-size: 12px; color: var(--hint); }
   .muted { color: var(--hint); }
-  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .mono { font-family: var(--font-mono); font-size: 13px; }
+  .num { font-family: var(--font-display); font-variant-numeric: tabular-nums lining-nums; }
   .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 
-  .bar { height: 8px; border-radius: 4px; background: var(--bg); overflow: hidden; margin-top: 6px; }
-  .bar > i { display: block; height: 100%; background: var(--button); width: 0; transition: width .3s; }
+  .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin: 2px 0 10px; }
+  .bar > i { display: block; height: 100%; background: var(--button); width: 0; border-radius: 3px; transition: width .3s; }
   .bar.warn > i { background: var(--destructive); }
 
-  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-  .stat { text-align: center; }
-  .stat b { display: block; font-size: 17px; font-weight: 600; }
-  .stat span { font-size: 12px; color: var(--hint); }
+  /* Figures are read as a sentence: numeral set large, the unit that
+     follows it in the text colour of a caption. Not tiles. */
+  .grid3, .grid4 { display: flex; flex-wrap: wrap; gap: 2px 4px; padding: 4px 0 10px; font-size: 14px; line-height: 22px; color: var(--text); }
+  .grid3 { font-size: 15px; }
+  .grid3 > span, .grid4 > span { white-space: nowrap; margin-right: 14px; }
+  .grid3 > span:last-child, .grid4 > span:last-child { margin-right: 0; }
+  .grid3 b, .grid4 b { font-family: var(--font-display); font-weight: 600; font-size: 20px; letter-spacing: -.01em; margin-right: 3px; }
+  .grid3 b { font-size: 24px; }
+  .grid3 i, .grid4 i { font-style: normal; color: var(--hint); }
 
   button.btn {
-    display: block; width: 100%; min-height: 44px; padding: 10px 14px; margin: 0;
-    border: 0; border-radius: 10px; background: var(--button); color: var(--button-text);
-    font: inherit; font-size: 15px; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 44px; padding: 10px 14px; margin: 0;
+    border: 0; border-radius: 12px; background: var(--button); color: var(--button-text);
+    font: inherit; font-size: 15px; font-weight: 600; cursor: pointer;
+    transition: transform .15s, opacity .15s, filter .15s;
   }
   button.btn:disabled { opacity: .5; }
-  button.btn.secondary { background: var(--bg); color: var(--text); border: 1px solid var(--secondary-bg); }
-  button.btn.danger { background: var(--bg); color: var(--destructive); border: 1px solid var(--destructive); }
+  button.btn.secondary { background: transparent; color: var(--text); border: 1px solid var(--line-strong); }
+  button.btn.danger { background: transparent; color: var(--destructive); border: 1px solid var(--destructive); }
   button.btn + button.btn { margin-top: 8px; }
+  .card > button.btn { margin: 6px 0 10px; }
+  .actions .k .ic { width: 16px; height: 16px; margin-right: 4px; vertical-align: -.2em; color: var(--text); }
 
-  ul.list { list-style: none; margin: 0; padding: 0; background: var(--secondary-bg); border-radius: 12px; overflow: hidden; }
+  ul.list { list-style: none; margin: 0 0 10px; padding: 0; background: var(--secondary-bg); border-radius: 12px; overflow: hidden; }
   ul.list li { border-bottom: 1px solid var(--bg); }
   ul.list li:last-child { border-bottom: 0; }
   ul.list button {
-    display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 14px;
+    display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 10px 12px 10px 14px;
     border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer;
   }
   ul.list .main { flex: 1; min-width: 0; }
-  ul.list .sub { font-size: 12px; color: var(--hint); }
-  ul.list .cur { color: var(--link); font-weight: 600; }
-  ul.list .item { padding: 10px 14px; }
-  .empty { padding: 16px 14px; color: var(--hint); font-size: 13px; text-align: center; }
+  ul.list .sub { display: block; font-size: 12px; line-height: 18px; color: var(--hint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  ul.list .cur { color: var(--link); font-weight: 600; flex: none; width: 14px; text-align: center; font-size: 10px; line-height: 1; }
+  ul.list .item { padding: 12px 14px; }
+  .empty { display: flex; align-items: center; gap: 10px; padding: 14px 2px 16px; color: var(--hint); font-size: 14px; line-height: 20px; text-align: left; }
+  .empty .ic { width: 22px; height: 22px; }
+  .card > .muted { font-size: 14px; line-height: 20px; padding: 6px 0 10px; }
 
   .chips { display: flex; flex-wrap: wrap; gap: 8px; }
   .chips button {
-    min-height: 44px; padding: 8px 14px; border-radius: 22px; border: 1px solid var(--button);
-    background: transparent; color: var(--link); font: inherit; cursor: pointer;
+    min-height: 40px; padding: 8px 14px; border-radius: 12px; border: 1px solid var(--line-strong);
+    background: transparent; color: var(--text); font: inherit; cursor: pointer;
+    transition: transform .15s, background .15s, border-color .15s, color .15s;
   }
-  .chips button.on { background: var(--button); color: var(--button-text); }
+  .chips button.on { border-color: var(--button); background: var(--button); color: var(--button-text); font-weight: 600; }
 
-  .note { font-size: 12px; color: var(--hint); margin: 8px 0 0; }
-  .alert { font-size: 13px; padding: 8px 12px; border-radius: 10px; margin-top: 8px; }
-  .alert.ok { background: rgba(46, 160, 67, .15); color: #2e9e46; }
-  .alert.err { background: rgba(229, 57, 53, .15); color: var(--destructive); }
+  .note { font-size: 13px; line-height: 19px; color: var(--hint); margin: 8px 0 10px; }
+  .alert { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 19px; padding: 10px 12px; border-radius: 12px; margin: 8px 0 10px; }
+  .alert .ic { margin-top: 2px; }
+  .alert.ok { background: color-mix(in srgb, var(--ok) 16%, var(--bg)); color: var(--ok); }
+  .alert.err { background: color-mix(in srgb, var(--destructive) 14%, var(--bg)); color: var(--destructive); }
 
-  form.inline { display: flex; flex-direction: column; gap: 8px; }
-  input[type=text] {
-    width: 100%; min-height: 44px; padding: 10px 12px; border-radius: 10px;
-    border: 1px solid var(--hint); background: var(--bg); color: var(--text); font: inherit; font-size: 15px;
+  form.inline { display: flex; flex-direction: column; gap: 10px; margin-bottom: 10px; }
+  input[type=text], textarea {
+    width: 100%; min-height: 44px; padding: 10px 12px; border-radius: 12px;
+    border: 1px solid var(--line-strong); background: var(--secondary-bg); color: var(--text); font: inherit; font-size: 15px;
   }
-  input[type=text]::placeholder { color: var(--hint); }
+  input[type=text]::placeholder, textarea::placeholder { color: var(--hint); }
+  input[type=text]:focus, textarea:focus { border-color: var(--button); outline: none; }
 
-  details.task { border-bottom: 1px solid var(--bg); }
-  details.task:last-child { border-bottom: 0; }
+  details.task { border-top: 1px solid var(--line); }
+  details.task:first-child { border-top: 0; }
   details.task summary {
-    list-style: none; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 14px; cursor: pointer;
+    list-style: none; display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 8px 2px; cursor: pointer;
   }
   details.task summary::-webkit-details-marker { display: none; }
-  details.task summary .sub { font-size: 12px; color: var(--hint); }
-  details.task[open] summary { border-bottom: 1px solid var(--bg); }
-  .trace { padding: 8px 14px 12px; font-size: 13px; }
-  .trace .ev { padding: 4px 0; border-bottom: 1px solid var(--bg); white-space: pre-wrap; word-break: break-word; }
+  details.task summary .sub { font-size: 12px; line-height: 18px; color: var(--hint); }
+  details.task summary .chev { margin-left: auto; color: var(--hint); transition: transform .15s; }
+  details.task[open] summary .chev { transform: rotate(90deg); }
+  .trace { padding: 10px 12px; margin: 0 0 10px; font-size: 13px; line-height: 19px; background: var(--secondary-bg); border-radius: 12px; overflow-wrap: anywhere; }
+  .trace .ev { padding: 5px 0; border-bottom: 1px solid var(--line); white-space: pre-wrap; word-break: break-word; }
   .trace .ev:last-child { border-bottom: 0; }
-  .trace .tag { display: inline-block; font-size: 10px; padding: 0 6px; border-radius: 6px; background: var(--bg); color: var(--hint); margin-right: 6px; vertical-align: 1px; }
+  .trace .tag { display: inline-block; font-size: 11px; line-height: 16px; padding: 0 5px; border-radius: 4px; background: var(--bg); color: var(--hint); margin-right: 6px; vertical-align: 1px; }
   .trace .thinking { color: var(--hint); font-style: italic; }
-  .trace .tool { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .trace .tool { font-family: var(--font-mono); font-size: 12px; }
   .trace .toolResult { color: var(--hint); font-size: 12px; }
 
   textarea {
-    width: 100%; min-height: 88px; padding: 10px 12px; border-radius: 10px; resize: vertical;
-    border: 1px solid var(--hint); background: var(--bg); color: var(--text); font: inherit; font-size: 15px;
+    min-height: 88px; resize: none;
   }
-  textarea::placeholder { color: var(--hint); }
-  .item .title { font-weight: 600; word-break: break-word; }
-  .item .meta { font-size: 12px; color: var(--hint); margin-top: 2px; }
-  .item .summary { font-size: 13px; margin-top: 6px; white-space: pre-wrap; word-break: break-word; }
-  .actions { display: flex; gap: 8px; margin-top: 10px; }
+  .item .title { font-weight: 600; overflow-wrap: anywhere; }
+  .item .meta { font-size: 12px; line-height: 18px; color: var(--hint); margin-top: 2px; }
+  .item .summary { font-size: 14px; line-height: 20px; margin-top: 6px; white-space: pre-wrap; word-break: break-word; }
+  .item + .item { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
+  #iaApprovals > .item, #iaDialogs > .item { background: var(--secondary-bg); border-radius: 12px; padding: 12px; margin: 0 0 10px; }
+  #iaApprovals > .item + .item, #iaDialogs > .item + .item { margin-top: 0; }
+  .actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
   .actions button {
-    flex: 1; min-height: 44px; padding: 8px 6px; border-radius: 10px; border: 0;
-    background: var(--button); color: var(--button-text); font: inherit; font-size: 14px; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    flex: 1; min-height: 44px; padding: 8px 6px; border-radius: 12px; border: 0;
+    background: var(--button); color: var(--button-text); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
   }
-  .actions button.no { background: var(--bg); color: var(--destructive); border: 1px solid var(--destructive); }
+  .actions button.no { background: transparent; color: var(--destructive); border: 1px solid var(--destructive); }
   .actions button:disabled { opacity: .5; }
-  .q { padding: 10px 0; border-top: 1px solid var(--bg); }
-  .q:first-of-type { border-top: 0; }
-  .q .head { font-size: 12px; color: var(--link); font-weight: 600; }
+  .q { padding: 10px 0; border-top: 1px solid var(--line); }
+  .q:first-of-type { border-top: 0; padding-top: 0; }
+  .q .head { font-size: 13px; color: var(--text); font-weight: 600; }
   .q .text { margin-top: 2px; }
-  .opts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .opts { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
   .opts button {
-    min-height: 44px; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--hint);
+    min-height: 44px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--line-strong);
     background: var(--bg); color: var(--text); font: inherit; font-size: 14px; cursor: pointer; text-align: left;
   }
   .opts button.on { border-color: var(--button); background: var(--button); color: var(--button-text); }
-  .opts button small { display: block; font-size: 11px; opacity: .8; }
+  .opts button small { display: block; font-size: 12px; opacity: .8; }
   .freeform { margin-top: 8px; display: flex; gap: 8px; }
   .freeform textarea { min-height: 44px; }
   .freeform button { flex: none; width: auto; margin: 0; }
   #ovAttention {
-    display: none; width: 100%; margin-bottom: 10px; min-height: 44px; cursor: pointer; text-align: left;
-    background: rgba(229, 57, 53, .15); color: var(--destructive); border: 0; border-radius: 12px; padding: 10px 14px; font: inherit;
+    display: none; align-items: center; gap: 10px; width: 100%; margin: 6px 0 12px; min-height: 44px; cursor: pointer; text-align: left;
+    background: color-mix(in srgb, var(--destructive) 14%, var(--bg)); color: var(--destructive); border: 0; border-radius: 12px; padding: 10px 14px; font: inherit; font-size: 15px; font-weight: 600;
   }
-  #ovAttention.show { display: block; }
+  #ovAttention .ic { width: 20px; height: 20px; vertical-align: 0; }
+  #ovAttention.show { display: flex; }
   .chips button:disabled { opacity: .5; cursor: not-allowed; }
 
   #toast {
@@ -176,55 +241,121 @@
   }
   #toast.show { opacity: 1; }
   .loading { color: var(--hint); font-size: 13px; padding: 12px; text-align: center; }
-  .err-line { color: var(--destructive); font-size: 13px; padding: 8px 0; }
+  .err-line { color: var(--destructive); font-size: 14px; line-height: 20px; padding: 6px 0 10px; }
 
-  /* usage card (pure-CSS bar chart) */
-  .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
-  .grid4 .stat b { font-size: 15px; }
-  .bars { display: flex; align-items: stretch; gap: 2px; height: 76px; margin-top: 10px; }
-  .bars .col { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; }
-  .bars .col > i { display: block; background: var(--button); border-radius: 3px 3px 0 0; min-height: 2px; }
-  .bars .col > span { font-size: 9px; color: var(--hint); text-align: center; height: 13px; line-height: 13px; overflow: hidden; white-space: nowrap; }
-  .bars .col > span.off { visibility: hidden; }
+  /* usage (pure-CSS bar chart) */
+  .grid4 { padding-top: 0; }
+  .bars { display: flex; align-items: stretch; gap: 3px; height: 96px; margin: 10px 0 0; border-bottom: 1px solid var(--line-strong); }
+  .bars .col { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; background: linear-gradient(var(--line), var(--line)) 0 39px / 100% 1px no-repeat, linear-gradient(var(--line), var(--line)) 0 69px / 100% 1px no-repeat; }
+  .bars .col > i { display: block; background: var(--button); border-radius: 2px 2px 0 0; min-height: 0; }
+  .bars .col:last-child > i, .bars .col.today > i { background: var(--text); }
+  .bars .col > span { order: -1; font-size: 9px; line-height: 12px; height: 12px; color: var(--hint); text-align: center; white-space: nowrap; overflow: hidden; visibility: hidden; }
+  .bars .col > span.on { visibility: visible; }
   .bars.empty { height: auto; }
-  .bd-title { font-size: 12px; color: var(--hint); margin: 10px 0 2px; }
-  .bd-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 22px; font-size: 13px; }
-  .bd-row .k { flex: 1; min-width: 0; }
-  .bd-row .bar { flex: none; width: 28%; margin-top: 0; height: 6px; }
+  .bars-legend { display: flex; justify-content: space-between; font-size: 12px; line-height: 18px; color: var(--hint); margin: 4px 0 2px; }
+  .bars-legend b { font-weight: 600; color: var(--text); font-family: var(--font-display); }
+  .bars-empty { padding: 14px 0 6px; font-size: 14px; line-height: 20px; color: var(--hint); }
+  .bd-title { font-size: 14px; line-height: 20px; color: var(--text); margin: 12px 0 2px; font-weight: 600; }
+  .bd-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 26px; font-size: 13px; }
+  .bd-row .k { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bd-row .bar { flex: none; width: 28%; margin: 0; height: 6px; }
+  .bd-row > span { flex: none; min-width: 64px; text-align: right; }
+  .bd-row .bd-count { font-weight: 600; }
+  .bd-row .bd-cost { color: var(--hint); margin-left: 4px; }
 
   /* conversation timeline */
-  .turn { border-bottom: 1px solid var(--bg); padding: 10px 0; }
-  .turn:last-child { border-bottom: 0; padding-bottom: 0; }
-  .turn:first-child { padding-top: 0; }
-  .turn .badge { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 6px; background: var(--bg); color: var(--hint); margin-right: 4px; }
-  .turn .meta { margin-top: 4px; }
-  .turn .trace { padding-left: 0; padding-right: 0; }
-  .turn button.btn.secondary { min-height: 40px; margin-top: 8px; }
+  .turn { position: relative; border-top: 1px solid var(--line); padding: 14px 0 14px 20px; }
+  .turn::before { content: ""; position: absolute; left: 5px; top: 21px; width: 6px; height: 6px; border-radius: 50%; background: var(--hint); }
+  .turn[data-status="done"]::before { background: var(--ok); }
+  .turn[data-status="error"]::before { background: var(--destructive); }
+  .turn[data-status="running"]::before { background: var(--run); box-shadow: 0 0 0 3px color-mix(in srgb, var(--run) 25%, transparent); }
+  .turn[data-status="aborted"]::before { background: transparent; box-shadow: 0 0 0 1.5px var(--hint); }
+  .turn:last-child { padding-bottom: 0; }
+  .turn .item .title { font-size: 15px; line-height: 22px; }
+  .turn .item .title .st { margin-right: 8px; }
+  .turn .meta { margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .turn .trace { padding-left: 12px; padding-right: 12px; }
+  .turn > button.btn.secondary { min-height: 40px; font-size: 14px; font-weight: 400; }
+  .turn > button.btn.secondary .chev { display: inline-flex; }
+  .turn > button.btn.secondary .chev .ic { transform: rotate(90deg); transition: transform .15s; }
+  .turn > button.btn.secondary .chev.up .ic { transform: rotate(-90deg); }
   .toolchips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
-  .toolchips span { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--bg); color: var(--hint); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .toolchips span { font-size: 11px; line-height: 16px; padding: 1px 6px; border-radius: 4px; background: var(--secondary-bg); color: var(--hint); font-family: var(--font-mono); }
 
   /* scheduled jobs */
-  .badge-off { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 6px; background: rgba(229, 57, 53, .15); color: var(--destructive); margin-left: 6px; }
+  .badge-off { display: inline-block; font-size: 11px; line-height: 16px; padding: 0 5px; border-radius: 4px; background: color-mix(in srgb, var(--destructive) 14%, var(--bg)); color: var(--destructive); margin-left: 8px; vertical-align: 1px; }
   .actions .k { align-self: center; color: var(--hint); font-size: 13px; }
   .switch { position: relative; display: inline-block; flex: none; width: 52px; height: 44px; cursor: pointer; }
   .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-  .switch i { position: absolute; left: 2px; top: 7px; width: 48px; height: 30px; border-radius: 15px; background: var(--hint); transition: background .2s; pointer-events: none; }
-  .switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: transform .2s; }
+  .switch i { position: absolute; left: 2px; top: 7px; width: 48px; height: 30px; border-radius: 15px; background: var(--line-strong); transition: background .2s; pointer-events: none; }
+  .switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: var(--bg); box-shadow: 0 1px 3px rgba(0, 0, 0, .3); transition: transform .2s; }
   .switch input:checked + i { background: var(--button); }
   .switch input:checked + i::after { transform: translateX(18px); }
-  .actions button.btn.danger { flex: none; width: auto; min-height: 40px; padding: 6px 14px; margin: 0; border-radius: 10px; }
+  .actions button.btn.danger { flex: none; width: auto; min-height: 40px; padding: 6px 14px; margin: 0 0 0 auto; border-radius: 12px; }
+
+  /* press feedback */
+  button:not(:disabled):active, summary:active { transform: scale(.97); filter: brightness(.92); }
+
+  /* status badge shared by task rows and the conversation timeline */
+  .st { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; line-height: 16px; padding: 0 6px 0 4px; border-radius: 4px; border: 1px solid currentColor; color: var(--hint); white-space: nowrap; }
+  .st .ic { width: 12px; height: 12px; vertical-align: 0; }
+  .st[data-st="done"] { color: var(--ok); }
+  .st[data-st="error"] { color: var(--destructive); }
+  .st[data-st="running"] { color: var(--run); }
+  .st[data-st="aborted"] { color: var(--hint); }
+  .st[data-st="running"] .ic { animation: pulse 1.4s ease-in-out infinite; }
+  ul.list .cur .ic { width: 12px; height: 12px; vertical-align: 0; }
+  .live-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--run); vertical-align: 0; animation: pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .25; } }
+
+  /* skeleton for first paint */
+  .sk { height: 14px; border-radius: 4px; margin: 8px 0; background: linear-gradient(90deg, var(--secondary-bg) 25%, var(--line) 50%, var(--secondary-bg) 75%) 0 0 / 200% 100% no-repeat; animation: shimmer 1.4s linear infinite; }
+  @keyframes shimmer { to { background-position: -200% 0; } }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
 </style>
 </head>
 <body>
+<svg aria-hidden="true" width="0" height="0" style="position:absolute">
+  <symbol id="ic-overview" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 4 12 2.5-6h5"/></symbol>
+  <symbol id="ic-tasks" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5l4.5 3-4.5 3zM10.5 8h10M3.5 15.5h4.5M10.5 17.5h10"/></symbol>
+  <symbol id="ic-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="ic-chat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 16V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v13.5L9 16h9a2 2 0 0 0 2-2z"/></symbol>
+  <symbol id="ic-engine" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7h8.5M18 7h2.5M3.5 12h2M13 12h7.5M3.5 17h9.5M19 17h1.5"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="16" cy="17" r="2"/></symbol>
+  <symbol id="ic-bolt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3L5 13.5h6L11 21l8-11.5h-6z"/></symbol>
+  <symbol id="ic-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5.5L8 12l6.5 6.5"/></symbol>
+  <symbol id="ic-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5.5l6.5 6.5L9 18.5"/></symbol>
+  <symbol id="ic-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="ic-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l16-7-6.5 16-2.8-6.7zM10.7 14.3L20 5"/></symbol>
+  <symbol id="ic-stop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></symbol>
+  <symbol id="ic-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14M9.5 7V5h5v2M7 7l1 13h8l1-13M10 11v5M14 11v5"/></symbol>
+  <symbol id="ic-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="ic-toggle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="10" rx="5"/><circle cx="16" cy="12" r="2.5"/></symbol>
+  <symbol id="ic-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.5M20 3.5v5h-5"/></symbol>
+  <symbol id="ic-done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="ic-error" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="ic-aborted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 12h11"/></symbol>
+  <symbol id="ic-running" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5.5l10 6.5-10 6.5z"/></symbol>
+  <symbol id="ic-bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="ic-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.5v.5"/></symbol>
+  <symbol id="ic-empty" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 5.5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6zM3 13h4.5l1.5 2.5h6L16.5 13H21"/></symbol>
+  <symbol id="ic-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="ic-calendar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M4 10h16M8 3.5v4M16 3.5v4"/></symbol>
+  <symbol id="ic-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l4 4-4 4M11.5 16.5h7"/></symbol>
+</svg>
 <div id="app">
   <header>
-    <h1>CoBot 控制台</h1>
-    <span class="sub mono" id="hdrSub">连接中…</span>
+    <div class="titles">
+      <h1 id="hTitle">总览</h1>
+      <span class="sub" id="hdrSub">连接中…</span>
+    </div>
+    <button type="button" class="iconbtn" id="btnRefresh" aria-label="刷新"><svg class="ic" aria-hidden="true"><use href="#ic-refresh"/></svg></button>
   </header>
-  <div id="banner" role="alert">登录已过期，请关闭后重新从菜单打开控制台</div>
+  <div id="banner" role="alert"><svg class="ic" aria-hidden="true"><use href="#ic-alert"/></svg><span>登录已过期，请关闭后重新从菜单打开控制台</span></div>
   <main>
     <section data-view="overview">
-      <button type="button" id="ovAttention"></button>
+      <button type="button" id="ovAttention"><svg class="ic" aria-hidden="true"><use href="#ic-bell"/></svg><span id="ovAttentionText"></span></button>
       <div class="card">
         <h2>当前状态</h2>
         <div class="row"><span class="k">项目</span><span class="v" id="ovProject">—</span></div>
@@ -239,17 +370,16 @@
       <div class="card">
         <h2>今日</h2>
         <div class="grid3">
-          <div class="stat"><b id="stTasks">—</b><span>任务</span></div>
-          <div class="stat"><b id="stCost">—</b><span>成本 (USD)</span></div>
-          <div class="stat"><b id="stTokens">—</b><span>Tokens</span></div>
+          <span><b id="stTasks">—</b>个任务</span><span><b id="stCost">—</b>美元</span><span><b id="stTokens">—</b>tokens</span>
         </div>
       </div>
       <div class="card" id="ovRunCard">
         <h2>运行中</h2>
         <div id="ovRunning" class="muted">加载中…</div>
-        <button class="btn danger" id="btnAbort" style="display:none">⏹ 中止</button>
+        <button class="btn danger" id="btnAbort" style="display:none"><svg class="ic" aria-hidden="true"><use href="#ic-stop"/></svg>中止</button>
       </div>
       <div class="card">
+        <h2>服务</h2>
         <div class="row"><span class="k">队列</span><span class="v" id="ovQueue">—</span></div>
         <div class="row"><span class="k">版本</span><span class="v mono" id="ovVersion">—</span></div>
         <div class="row"><span class="k">运行时长</span><span class="v" id="ovUptime">—</span></div>
@@ -261,11 +391,8 @@
           <button data-days="7" class="on">7 天</button>
           <button data-days="30">30 天</button>
         </div>
-        <div class="grid4" style="margin-top:10px">
-          <div class="stat"><b id="usTasks">—</b><span>任务</span></div>
-          <div class="stat"><b id="usRate">—</b><span>成功率</span></div>
-          <div class="stat"><b id="usCost">—</b><span>成本 (USD)</span></div>
-          <div class="stat"><b id="usTokens">—</b><span>Tokens</span></div>
+        <div class="grid4">
+          <span><b id="usTasks">—</b>个任务</span><span><b id="usRate">—</b>成功率</span><span><b id="usCost">—</b>美元</span><span><b id="usTokens">—</b>tokens</span>
         </div>
         <p class="note" style="margin-top:4px">统计口径：本 bot 全部会话</p>
         <div class="bars" id="usBars"></div>
@@ -282,20 +409,20 @@
       <div class="card">
         <h2>队列</h2>
         <div id="tkQueued" class="muted">加载中…</div>
-        <button class="btn danger" id="btnDrop" style="display:none">🗑 清空队列</button>
+        <button class="btn danger" id="btnDrop" style="display:none"><svg class="ic" aria-hidden="true"><use href="#ic-trash"/></svg>清空队列</button>
       </div>
       <div class="card">
         <h2>最近任务</h2>
         <div id="tkRecent" class="muted">加载中…</div>
       </div>
       <div class="card">
-        <h2>定时任务</h2>
+        <h2><svg class="ic" aria-hidden="true"><use href="#ic-calendar"/></svg>定时任务</h2>
         <div id="tkCron" class="muted">加载中…</div>
         <form class="inline" id="formCron" style="margin-top:10px">
           <input type="text" id="inpCronSchedule" placeholder="*/5 * * * *" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="cron 表达式">
           <input type="text" id="inpCronPrompt" placeholder="要定时执行的任务…" autocomplete="off" aria-label="任务内容">
           <p class="err-line" id="cronErr" style="display:none"></p>
-          <button class="btn" type="submit" id="btnCronAdd">＋ 添加</button>
+          <button class="btn" type="submit" id="btnCronAdd"><svg class="ic" aria-hidden="true"><use href="#ic-plus"/></svg>添加</button>
         </form>
         <p class="note" id="cronHint"></p>
       </div>
@@ -312,7 +439,7 @@
         <h2>新建项目</h2>
         <form class="inline" id="formNew">
           <input type="text" id="inpNew" placeholder="项目名称（在第一个 devRoot 下创建）" autocomplete="off">
-          <button class="btn" type="submit">＋ 新建并切换</button>
+          <button class="btn" type="submit"><svg class="ic" aria-hidden="true"><use href="#ic-plus"/></svg>新建并切换</button>
         </form>
       </div>
       <div class="card">
@@ -342,12 +469,12 @@
       <div class="card">
         <h2 id="seTitle">会话</h2>
         <div id="seList" class="muted">加载中…</div>
-        <button class="btn secondary" id="btnNewSession">🆕 新建会话</button>
+        <button class="btn secondary" id="btnNewSession"><svg class="ic" aria-hidden="true"><use href="#ic-plus"/></svg>新建会话</button>
       </div>
       </div>
       <div id="seHistory" style="display:none">
         <div class="card">
-          <button type="button" class="btn secondary" id="btnCvBack">← 返回对话列表</button>
+          <button type="button" class="btn secondary" id="btnCvBack"><svg class="ic" aria-hidden="true"><use href="#ic-back"/></svg>返回对话列表</button>
           <h2 id="cvTitle" style="margin-top:12px">对话记录</h2>
           <div id="cvList" class="muted">加载中…</div>
         </div>
@@ -369,10 +496,10 @@
     </section>
     <section data-view="interact">
       <div class="card">
-        <h2>发指令</h2>
+        <h2><svg class="ic" aria-hidden="true"><use href="#ic-terminal"/></svg>发指令</h2>
         <form class="inline" id="formPrompt">
           <textarea id="inpPrompt" rows="3" maxlength="8000" placeholder="输入要交给 agent 的任务…"></textarea>
-          <button class="btn" type="submit" id="btnPrompt">发送</button>
+          <button class="btn" type="submit" id="btnPrompt"><svg class="ic" aria-hidden="true"><use href="#ic-send"/></svg>发送</button>
         </form>
         <p class="note" id="prHint"></p>
       </div>
@@ -387,12 +514,12 @@
     </section>
   </main>
   <nav>
-    <button data-tab="overview" class="active"><span class="ico">📊</span>总览</button>
-    <button data-tab="tasks"><span class="ico">▶️</span>任务</button>
-    <button data-tab="projects"><span class="ico">📁</span>项目</button>
-    <button data-tab="sessions"><span class="ico">💬</span>会话</button>
-    <button data-tab="engine"><span class="ico">⚙️</span>引擎·模型</button>
-    <button data-tab="interact"><span class="ico">⚡</span>交互</button>
+    <button data-tab="overview" class="active"><svg class="ic" aria-hidden="true"><use href="#ic-overview"/></svg>总览</button>
+    <button data-tab="tasks"><svg class="ic" aria-hidden="true"><use href="#ic-tasks"/></svg>任务</button>
+    <button data-tab="projects"><svg class="ic" aria-hidden="true"><use href="#ic-folder"/></svg>项目</button>
+    <button data-tab="sessions"><svg class="ic" aria-hidden="true"><use href="#ic-chat"/></svg>会话</button>
+    <button data-tab="engine"><svg class="ic" aria-hidden="true"><use href="#ic-engine"/></svg>引擎·模型</button>
+    <button data-tab="interact"><svg class="ic" aria-hidden="true"><use href="#ic-bolt"/></svg>交互</button>
   </nav>
 </div>
 <div id="toast"></div>
@@ -553,8 +680,10 @@ function renderAttention() {
   const parts = [];
   if (state.pendingApprovals) parts.push(state.pendingApprovals + " 个审批");
   if (state.pendingDialogs) parts.push(state.pendingDialogs + " 个提问");
+  const pending = state.pendingApprovals + state.pendingDialogs;
+  for (const b of document.querySelectorAll('nav button[data-tab="interact"]')) b.classList.toggle("alert", pending > 0);
   if (!parts.length) { el.classList.remove("show"); return; }
-  el.textContent = "⚠️ 有 " + parts.join("、") + " 待处理 → 点这里";
+  set("ovAttentionText", "有 " + parts.join("、") + " 等你处理");
   el.classList.add("show");
 }
 
@@ -582,6 +711,7 @@ function renderUsage(d) {
   const box = $("usBars");
   box.innerHTML = "";
   const barMax = 60; // px of bar above the date label
+  let peakDate = "";
   const end = new Date();
   end.setHours(0, 0, 0, 0);
   const span = d.days === 1 ? 1 : d.days;
@@ -591,7 +721,7 @@ function renderUsage(d) {
     const day = byDate.get(key);
     const cost = day ? day.totalCostUsd : 0;
     const col = document.createElement("div");
-    col.className = "col";
+    col.className = i === 0 ? "col today" : "col";
     col.title = key + " · " + (day ? num(day.totalTasks) + " 个任务 · " + usd(cost) : "无任务");
     const bar = document.createElement("i");
     const h = maxCost > 0 && cost > 0 ? Math.max(2, Math.round((cost / maxCost) * barMax)) : 0;
@@ -600,15 +730,23 @@ function renderUsage(d) {
     // With 30 bars only every 5th day gets a label.
     const showLabel = d.days <= 7 || i % 5 === 0;
     label.textContent = showLabel ? String(date.getMonth() + 1) + "/" + date.getDate() : "";
-    if (!showLabel) label.className = "off";
+    if (showLabel) label.className = "on";
     col.appendChild(bar);
     col.appendChild(label);
+    if (cost > 0 && cost >= maxCost) peakDate = key;
     box.appendChild(col);
   }
 
   const bd = $("usBreakdown");
   bd.innerHTML = "";
   bd.classList.remove("muted");
+  // The scale reads without a tap or hover: the peak value and its day.
+  if (maxCost > 0) {
+    const lg = document.createElement("div");
+    lg.className = "bars-legend";
+    lg.innerHTML = "<span>每日成本，最高 <b>" + usd(maxCost) + "</b></span><span>" + escapeHtml(peakDate) + "</span>";
+    bd.appendChild(lg);
+  }
   const maxOf = (rows) => Math.max(1, ...rows.map((r) => r.tasks));
   const section = (title, rows, opts = { showCost: true }) => {
     const h = document.createElement("div");
@@ -628,9 +766,10 @@ function renderUsage(d) {
     for (const r of top) {
       const row = document.createElement("div");
       row.className = "bd-row";
-      row.innerHTML = '<span class="k ellipsis">' + escapeHtml(r.key) + "</span>" +
+      row.innerHTML = '<span class="k" title="' + escapeHtml(r.key) + '">' + escapeHtml(r.key) + "</span>" +
         '<div class="bar"><i style="width:' + Math.round((r.tasks / max) * 100) + '%"></i></div>' +
-        "<span>" + escapeHtml(num(r.tasks) + (opts.showCost ? " · " + usd(r.costUsd) : "")) + "</span>";
+        "<span>" + (opts.showCost ? '<span class="bd-cost">' + escapeHtml(usd(r.costUsd)) + "</span>" : "") +
+        '<span class="bd-count">' + escapeHtml(num(r.tasks)) + "</span></span>";
       bd.appendChild(row);
     }
   };
@@ -668,7 +807,34 @@ $("usRange").addEventListener("click", async (ev) => {
 });
 
 // ── rendering: tasks ──────────────────────────────────────────────────
-const STATUS_EMOJI = { done: "✅", error: "❌", aborted: "⏹", running: "▶️" };
+const ICON = (name) => '<svg class="ic" aria-hidden="true"><use href="#ic-' + name + '"/></svg>';
+/** Task status → badge. One shape and one glyph per state, used by the task list and the timeline. */
+const STATUS = {
+  done: { label: "完成", icon: "done" },
+  error: { label: "出错", icon: "error" },
+  aborted: { label: "已中止", icon: "aborted" },
+  running: { label: "运行中", icon: "running" },
+};
+const statusBadge = (s) => {
+  const x = STATUS[s] || { label: s || "—", icon: "clock" };
+  return '<span class="st" data-st="' + escapeHtml(s || "") + '">' + ICON(x.icon) + escapeHtml(x.label) + "</span>";
+};
+/** Empty state: icon, a sentence in plain words, and an optional next step. */
+function emptyNode(text, icon = "empty") {
+  const e = document.createElement("div");
+  e.className = "empty";
+  e.innerHTML = ICON(icon) + "<span>" + escapeHtml(text) + "</span>";
+  return e;
+}
+const TITLES = {
+  overview: ["总览", "任务、花费和待处理事项"],
+  tasks: ["任务", "运行中、排队与定时"],
+  projects: ["项目", "agent 工作在哪个目录"],
+  sessions: ["会话", "引擎会话与对话记录"],
+  engine: ["引擎·模型", "由谁来执行任务"],
+  interact: ["交互", "发指令、审批与回答提问"],
+};
+const DATA_ST = new Set(["done", "error", "aborted", "running"]);
 
 function traceEventHtml(ev) {
   const type = ev.eventType || "status";
@@ -698,11 +864,11 @@ function renderActive(active, live) {
   const el = $("tkActive");
   el.innerHTML = "";
   el.classList.remove("muted");
-  if (!active.length) { el.textContent = "没有正在运行的任务"; el.classList.add("muted"); $("tkLive").style.display = "none"; return; }
+  if (!active.length) { el.textContent = ""; el.appendChild(emptyNode("没有正在运行的任务", "running")); $("tkLive").style.display = "none"; return; }
   for (const r of active) {
     const row = document.createElement("div");
     row.className = "row";
-    row.innerHTML = '<span class="main ellipsis">' + escapeHtml(truncate(r.narration || r.displayText, 120)) + "</span>" +
+    row.innerHTML = '<span class="main ellipsis"><span class="live-dot"></span>' + escapeHtml(truncate(r.narration || r.displayText, 120)) + "</span>" +
       '<span class="sub">' + since(r.startedAt) + "</span>";
     el.appendChild(row);
     if (r.taskId !== traceFor) {
@@ -727,7 +893,7 @@ function renderQueued(queued) {
   const el = $("tkQueued");
   el.innerHTML = "";
   el.classList.remove("muted");
-  if (!queued.length) { el.textContent = "队列为空"; el.classList.add("muted"); }
+  if (!queued.length) { el.textContent = ""; el.appendChild(emptyNode("队列为空", "clock")); }
   for (let i = 0; i < queued.length; i++) {
     const q = queued[i];
     const d = document.createElement("div");
@@ -743,14 +909,15 @@ function renderRecent(recent) {
   const el = $("tkRecent");
   el.innerHTML = "";
   el.classList.remove("muted");
-  if (!recent.length) { el.textContent = "还没有任务"; el.classList.add("muted"); return; }
+  if (!recent.length) { el.textContent = ""; el.appendChild(emptyNode("还没有任务，到「交互」页发一条指令试试")); return; }
   for (const t of recent) {
     const d = document.createElement("details");
     d.className = "task";
     d.dataset.id = t.id;
     const summary = document.createElement("summary");
-    summary.innerHTML = (STATUS_EMOJI[t.status] || "•") + '<span class="main"><span class="ellipsis" style="display:block">' + escapeHtml(truncate(t.prompt, 60)) + "</span>" +
-      '<span class="sub">' + escapeHtml(t.engine || "claude") + " · " + relTime(t.startedAt) + "</span></span>";
+    summary.innerHTML = statusBadge(t.status) + '<span class="main"><span class="ellipsis" style="display:block">' + escapeHtml(truncate(t.prompt, 60)) + "</span>" +
+      '<span class="sub">' + escapeHtml(t.engine || "claude") + " · " + relTime(t.startedAt) + "</span></span>" +
+      '<span class="chev">' + ICON("chevron") + "</span>";
     const body = document.createElement("div");
     body.className = "trace muted";
     body.textContent = "加载中…";
@@ -761,6 +928,7 @@ function renderRecent(recent) {
       historyTrace = t.id;
       await showHistoryTrace(t.id, body);
     });
+    el.appendChild(d);
   }
   // Keep the row the user expanded open (with its already-loaded trace)
   // across the 2s re-render instead of collapsing it back to "loading".
@@ -794,7 +962,7 @@ async function loadState() {
   try {
     const r = await api("/state");
     state = r.state;
-    set("hdrSub", state.project ? state.project.name : "未绑定");
+    set("hdrSub", (state.project ? state.project.name : "未绑定项目") + "，" + TITLES[tab][1]);
     renderOverview();
     if (tab === "engine") renderEngines();
   } catch (err) { fail(err, "ovProject"); }
@@ -869,12 +1037,7 @@ function renderCron(jobs) {
   const el = $("tkCron");
   el.innerHTML = "";
   el.classList.remove("muted");
-  if (!jobs.length) {
-    const e = document.createElement("div");
-    e.className = "empty";
-    e.textContent = "还没有定时任务";
-    el.appendChild(e);
-  }
+  if (!jobs.length) el.appendChild(emptyNode("还没有定时任务，在下方填写 cron 表达式添加", "calendar"));
   for (const j of jobs) {
     const item = document.createElement("div");
     item.className = "item";
@@ -882,9 +1045,9 @@ function renderCron(jobs) {
       '<div class="meta">' + escapeHtml(truncate(j.prompt, 40)) + "</div>" +
       '<div class="meta">上次运行 ' + escapeHtml(j.lastRunAt ? relTime(j.lastRunAt) : "—") + "</div>" +
       '<div class="actions">' +
-      '<span class="k">启用</span>' +
+      '<span class="k">' + ICON("toggle") + "启用</span>" +
       '<label class="switch"><input type="checkbox" aria-label="启用或停用这个定时任务"' + (j.enabled ? " checked" : "") + "><i></i></label>" +
-      '<button type="button" class="btn danger">删除</button></div>';
+      '<button type="button" class="btn danger">' + ICON("trash") + '删除</button></div>';
     const toggle = item.querySelector("input");
     toggle.onchange = async () => {
       toggle.disabled = true;
@@ -940,16 +1103,13 @@ function renderProjects(data) {
   const el = $("prList");
   el.innerHTML = "";
   el.classList.remove("muted");
-  if (!data.projects.length) {
-    el.textContent = "devRoots 下还没有项目";
-    el.classList.add("muted");
-  } else {
+  if (!data.projects.length) el.appendChild(emptyNode("devRoots 下还没有项目，在下方新建一个", "folder")); else {
     const ul = document.createElement("ul");
     ul.className = "list";
     for (const p of data.projects) {
       const li = document.createElement("li");
       const b = document.createElement("button");
-      b.innerHTML = '<span class="cur">' + (p.current ? "● " : "") + "</span>" +
+      b.innerHTML = '<span class="cur">' + (p.current ? ICON("done") : "") + "</span>" +
         '<span class="main"><span class="ellipsis" style="display:block">' + escapeHtml(p.name) + "</span>" +
         '<span class="sub mono">' + escapeHtml(p.path) + "</span></span>";
       b.onclick = () => switchProject(p);
@@ -1032,7 +1192,8 @@ function renderSessions(data) {
   el.innerHTML = "";
   el.classList.remove("muted");
   if (!data.sessions.length) {
-    el.textContent = "没有找到会话";
+    el.textContent = "";
+    el.appendChild(emptyNode("没有找到会话，点下方按钮新建一个", "chat"));
     el.classList.add("muted");
     return;
   }
@@ -1041,7 +1202,7 @@ function renderSessions(data) {
   for (const s of data.sessions) {
     const li = document.createElement("li");
     const b = document.createElement("button");
-    b.innerHTML = '<span class="cur">' + (s.current ? "● " : "") + "</span>" +
+    b.innerHTML = '<span class="cur">' + (s.current ? ICON("done") : "") + "</span>" +
       '<span class="main"><span class="ellipsis" style="display:block">' + escapeHtml(truncate(s.summary || "(无标题)", 60)) + "</span>" +
       '<span class="sub">' + escapeHtml(short(s.sessionId, 6)) + " · " + relTime(s.lastModified) + "</span></span>";
     b.onclick = () => switchSession(s);
@@ -1120,7 +1281,7 @@ function renderConversationList(d) {
   for (const c of d.conversations) {
     const li = document.createElement("li");
     const b = document.createElement("button");
-    b.innerHTML = '<span class="cur">' + (c.current ? "● " : "") + "</span>" +
+    b.innerHTML = '<span class="cur">' + (c.current ? ICON("done") : "") + "</span>" +
       '<span class="main"><span class="ellipsis" style="display:block">' + escapeHtml(truncate(c.lastPrompt || "(无提示词)", 80)) + "</span>" +
       '<span class="sub">' + c.tasks + " 条 · " + relTime(c.lastAt) + " · " + escapeHtml(short(c.sessionId, 8)) + "</span></span>";
     b.onclick = () => openConversation(c.sessionId);
@@ -1129,10 +1290,7 @@ function renderConversationList(d) {
   }
   el.appendChild(ul);
   if (!d.conversations.length) {
-    const e = document.createElement("div");
-    e.className = "empty";
-    e.textContent = "还没有对话记录";
-    el.appendChild(e);
+    el.appendChild(emptyNode("还没有对话记录", "chat"));
   } else if (d.noSessionTasks) {
     const n = document.createElement("p");
     n.className = "note";
@@ -1166,10 +1324,11 @@ function renderTimeline(sessionId, turns) {
   for (const t of [...turns].reverse()) {
     const card = document.createElement("div");
     card.className = "turn";
+    if (DATA_ST.has(t.status)) card.dataset.status = t.status;
     const tokens = t.inputTokens == null && t.outputTokens == null ? null : (t.inputTokens ?? 0) + (t.outputTokens ?? 0);
     const facts = [t.engine || "claude", t.model, durationWords(t.durationMs), t.costUsd == null ? null : "成本 " + usd(t.costUsd),
       tokens == null ? null : num(tokens) + " tok", t.contextUsagePct == null ? null : "ctx " + t.contextUsagePct + "%", relTime(t.startedAt)];
-    card.innerHTML = '<div class="item"><div class="title"><span class="badge">' + escapeHtml(t.status) + "</span>" +
+    card.innerHTML = '<div class="item"><div class="title">' + statusBadge(t.status) +
       escapeHtml(truncate(t.prompt, 200)) + "</div>" +
       '<div class="meta">' + escapeHtml(facts.filter(Boolean).join(" · ")) + "</div>" +
       ((t.tools || []).length ? '<div class="toolchips">' + t.tools.map((x) => "<span>" + escapeHtml(x) + "</span>").join("") + "</div>" : "") +
@@ -1177,14 +1336,15 @@ function renderTimeline(sessionId, turns) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "btn secondary";
-    btn.textContent = "展开执行过程";
+    const setTraceBtn = (open) => { btn.innerHTML = (open ? "收起执行过程" : "展开执行过程") + '<span class="chev' + (open ? " up" : "") + '">' + ICON("chevron") + "</span>"; };
+    setTraceBtn(false);
     const out = document.createElement("div");
     out.className = "trace";
     out.style.display = "none";
     btn.onclick = async () => {
       const open = out.style.display !== "none";
       out.style.display = open ? "none" : "";
-      btn.textContent = open ? "展开执行过程" : "收起执行过程";
+      setTraceBtn(!open);
       if (open) return;
       const cached = cvTraces.get(t.id);
       if (cached) { renderTrace(out, cached); return; }
@@ -1276,13 +1436,13 @@ function renderEngines() {
   const mk = (label, active) => {
     const b = document.createElement("button");
     b.type = "button";
-    b.textContent = (active ? "● " : "") + label;
+    b.innerHTML = (active ? ICON("done") : "") + escapeHtml(label);
     b.classList.toggle("on", active);
     b.setAttribute("aria-pressed", String(active));
     return b;
   };
   for (const e of ENGINES) {
-    const b = mk(e + (e === eff ? " ⚙" : ""), sel === e);
+    const b = mk(e + (e === eff ? "（当前生效）" : ""), sel === e);
     b.disabled = unbound;
     b.onclick = () => switchEngine(e);
     box.appendChild(b);
@@ -1305,7 +1465,7 @@ function showDshNotice(available) {
   if (available === false) {
     const a = document.createElement("div");
     a.className = "alert err";
-    a.textContent = "⚠️ 未检测到 dsh CLI，切换到 dsh 后任务可能无法启动。";
+    a.innerHTML = ICON("alert") + "<span>未检测到 dsh CLI，切换到 dsh 后任务可能无法启动。</span>";
     box.appendChild(a);
   }
 }
@@ -1338,7 +1498,7 @@ function renderModels(list) {
   const make = (label, value, active) => {
     const b = document.createElement("button");
     b.type = "button";
-    b.textContent = (active ? "● " : "") + label;
+    b.innerHTML = (active ? ICON("done") : "") + escapeHtml(label);
     b.classList.toggle("on", active);
     b.setAttribute("aria-pressed", String(active));
     b.disabled = unbound;
@@ -1401,7 +1561,7 @@ function renderApprovals(list) {
   const el = $("iaApprovals");
   el.innerHTML = "";
   el.classList.remove("muted");
-  if (!list.length) { el.textContent = "没有待审批"; el.classList.add("muted"); return; }
+  if (!list.length) { el.appendChild(emptyNode("没有待审批的请求", "done")); return; }
   for (const a of list) {
     const d = document.createElement("div");
     d.className = "item";
@@ -1409,9 +1569,9 @@ function renderApprovals(list) {
       '<div class="meta">' + escapeHtml(a.toolName) + '</div>' +
       (a.summary ? '<div class="summary">' + escapeHtml(truncate(a.summary, 400)) + '</div>' : "") +
       '<div class="actions">' +
-      '<button type="button" data-do="allow">✅ 允许</button>' +
-      '<button type="button" class="no" data-do="deny">❌ 拒绝</button>' +
-      '<button type="button" data-do="always">⭐ 始终允许</button>' +
+      '<button type="button" data-do="allow">' + ICON("done") + "允许</button>" +
+      '<button type="button" class="no" data-do="deny">' + ICON("close") + "拒绝</button>" +
+      '<button type="button" data-do="always">' + ICON("done") + "始终允许</button>" +
       "</div>";
     d.querySelector(".actions").addEventListener("click", async (ev) => {
       const b = ev.target.closest("button[data-do]");
@@ -1438,7 +1598,7 @@ function renderDialogs(list) {
   el.innerHTML = "";
   el.classList.remove("muted");
   dialogDrafts = new Map(list.map((d) => [d.shortId, d]));
-  if (!list.length) { el.textContent = "没有待回答的问题"; el.classList.add("muted"); return; }
+  if (!list.length) { el.appendChild(emptyNode("没有等待回答的问题", "chat")); return; }
   for (const dlg of list) {
     const box = document.createElement("div");
     box.className = "item";
@@ -1487,12 +1647,14 @@ function renderDialogs(list) {
     actions.className = "actions";
     const submit = document.createElement("button");
     submit.type = "button";
-    submit.textContent = "✅ 提交";
+    submit.textContent = "提交";
+    submit.insertAdjacentHTML("afterbegin", ICON("done"));
     submit.onclick = () => answerDialog(dlg, { action: "submit" });
     const cancel = document.createElement("button");
     cancel.type = "button";
     cancel.className = "no";
-    cancel.textContent = "✖️ 取消";
+    cancel.textContent = "取消";
+    cancel.insertAdjacentHTML("afterbegin", ICON("close"));
     cancel.onclick = () => answerDialog(dlg, { action: "cancel" });
     actions.appendChild(submit);
     actions.appendChild(cancel);
@@ -1596,6 +1758,10 @@ function pollTick() {
 
 function showTab(name) {
   tab = name;
+  const t = TITLES[name] || ["CoBot 控制台", ""];
+  set("hTitle", t[0]);
+  if (!expired && state) set("hdrSub", (state.project ? state.project.name : "未绑定项目") + "，" + t[1]);
+  else if (!expired && !state) set("hdrSub", t[1]);
   for (const b of document.querySelectorAll("nav button")) b.classList.toggle("active", b.dataset.tab === name);
   for (const v of document.querySelectorAll("[data-view]")) v.classList.toggle("active", v.dataset.view === name);
   loadState();
@@ -1640,6 +1806,21 @@ document.addEventListener("visibilitychange", () => {
 });
 
 setInterval(pollTick, POLL_MS);
+// Header refresh: re-read the visible tab now instead of waiting for the poll.
+$("btnRefresh").addEventListener("click", () => {
+  if (expired) return;
+  haptic();
+  showTab(tab);
+  if (tab === "overview") loadUsage(true);
+});
+// Hairlines and status colours follow Telegram's light/dark scheme.
+const syncScheme = () => { document.documentElement.dataset.scheme = tg.colorScheme === "dark" ? "dark" : "light"; };
+syncScheme();
+try { tg.onEvent("themeChanged", syncScheme); } catch { /* optional */ }
+// First paint: shimmering lines instead of a bare "加载中…".
+for (const el of document.querySelectorAll("main .muted")) {
+  if (el.textContent.trim() === "加载中…") el.innerHTML = '<div class="sk"></div><div class="sk" style="width:68%"></div>';
+}
 showTab("overview");
 
 </script>

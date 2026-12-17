@@ -252,6 +252,31 @@ bootstrap`）执行：
 触发一次（下次触发要等 `0 2 * * *` 那条）；lazy 的 `read tcp` 502 偶发（隧道日志 3 次，均与 bot 停服窗口
 或页面刷新中断请求重合）。
 
+### 5.8 界面视觉升级（2026-12-17）
+
+按 `frontend-design` 技能重做了 `app.html` 的视觉层（只动这一个文件，362 增 / 182 删）：
+
+- **图标体系**：emoji 全部换掉 → 25 个内联 `<symbol id="ic-…">` 的 SVG 精灵 + `<use href="#ic-…">`
+  （`stroke="currentColor"` 1.8 线宽、24×24 viewBox）。覆盖 6 个 tab、刷新、返回、新建、发送、停止、删除、
+  开关、展开箭头、状态徽标（done/error/aborted/running）、空态（empty/clock/folder/chat/calendar）等。
+  页面里除 `telegram-web-app.js` 外零外链。
+- **排版**：统一 type scale；数字（成本/tokens/耗时/条数/short id）走等宽 + `tabular-nums`；每个 tab 加
+  页面标题 + 状态副标题；状态徽标统一（完成/出错/已中止/运行中）；空态/骨架屏/错误横幅统一；按钮 `:active`
+  反馈 + `prefers-reduced-motion` 关动画；底部 tab 栏 sticky + `env(safe-area-inset-bottom)`。
+- **行为不变**：所有元素 id / `data-tab` / 接口路径 & 请求方式、2 秒轮询、401 停轮询、`showConfirm`、
+  `tg.BackButton`、`/usage` 30 秒节流、trace 展开 — 全部保留（`npm test` 533 pass 不变）。
+
+验收（2026-12-17，真浏览器 + 手机视口 390×844 + 注入 WebApp stub）：
+- 6 个 tab 全部渲染正常、无横向溢出（`scrollWidth === innerWidth`）、滚动到底部不被 tab 栏遮挡
+  （最后一行 bottom 311 < nav top 405）
+- 浏览器验收抓到并修掉 3 个缺陷：① `renderRecent()` 里 `details` 没 `appendChild` → 「最近任务」永远空白
+  （接口返回 20 条，DOM `#tkRecent` 为空）；② `textarea` 默认 `resize:vertical` 露出一块拖拽手柄 → `resize:none`；
+  ③ 「运行中」与「队列」空态共用 `ic-empty` → 改成 `ic-running` / `ic-clock`
+- 门禁：typecheck 0 错 / test 533 pass 0 fail / docs:check 4 pass
+
+**已知小瑕疵（未处理）**：引擎·模型 tab 的图标线条比其他图标略复杂；信息行行距偏紧凑；柱状图的具体数值
+仍只在 `title`（悬停/长按）里；未在真机 Telegram 上看过深浅两套主题。
+
 ---
 
 ## 6. 实施阶段与验收口径
