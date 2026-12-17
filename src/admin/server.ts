@@ -103,6 +103,7 @@ export class AdminServer {
       registries: this.registries,
       startTime: this.startTime,
       apiFor: (botId) => this.apis?.get(botId),
+      cronFor: (botId) => this.managerFor(botId),
     };
   }
 

@@ -177,6 +177,42 @@
   #toast.show { opacity: 1; }
   .loading { color: var(--hint); font-size: 13px; padding: 12px; text-align: center; }
   .err-line { color: var(--destructive); font-size: 13px; padding: 8px 0; }
+
+  /* usage card (pure-CSS bar chart) */
+  .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .grid4 .stat b { font-size: 15px; }
+  .bars { display: flex; align-items: stretch; gap: 2px; height: 76px; margin-top: 10px; }
+  .bars .col { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; }
+  .bars .col > i { display: block; background: var(--button); border-radius: 3px 3px 0 0; min-height: 2px; }
+  .bars .col > span { font-size: 9px; color: var(--hint); text-align: center; height: 13px; line-height: 13px; overflow: hidden; white-space: nowrap; }
+  .bars .col > span.off { visibility: hidden; }
+  .bars.empty { height: auto; }
+  .bd-title { font-size: 12px; color: var(--hint); margin: 10px 0 2px; }
+  .bd-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 22px; font-size: 13px; }
+  .bd-row .k { flex: 1; min-width: 0; }
+  .bd-row .bar { flex: none; width: 28%; margin-top: 0; height: 6px; }
+
+  /* conversation timeline */
+  .turn { border-bottom: 1px solid var(--bg); padding: 10px 0; }
+  .turn:last-child { border-bottom: 0; padding-bottom: 0; }
+  .turn:first-child { padding-top: 0; }
+  .turn .badge { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 6px; background: var(--bg); color: var(--hint); margin-right: 4px; }
+  .turn .meta { margin-top: 4px; }
+  .turn .trace { padding-left: 0; padding-right: 0; }
+  .turn button.btn.secondary { min-height: 40px; margin-top: 8px; }
+  .toolchips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  .toolchips span { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--bg); color: var(--hint); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+  /* scheduled jobs */
+  .badge-off { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 6px; background: rgba(229, 57, 53, .15); color: var(--destructive); margin-left: 6px; }
+  .actions .k { align-self: center; color: var(--hint); font-size: 13px; }
+  .switch { position: relative; display: inline-block; flex: none; width: 52px; height: 44px; cursor: pointer; }
+  .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  .switch i { position: absolute; left: 2px; top: 7px; width: 48px; height: 30px; border-radius: 15px; background: var(--hint); transition: background .2s; pointer-events: none; }
+  .switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: transform .2s; }
+  .switch input:checked + i { background: var(--button); }
+  .switch input:checked + i::after { transform: translateX(18px); }
+  .actions button.btn.danger { flex: none; width: auto; min-height: 40px; padding: 6px 14px; margin: 0; border-radius: 10px; }
 </style>
 </head>
 <body>
@@ -218,6 +254,23 @@
         <div class="row"><span class="k">版本</span><span class="v mono" id="ovVersion">—</span></div>
         <div class="row"><span class="k">运行时长</span><span class="v" id="ovUptime">—</span></div>
       </div>
+      <div class="card">
+        <h2>用量与成本</h2>
+        <div class="chips" id="usRange">
+          <button data-days="1">今日</button>
+          <button data-days="7" class="on">7 天</button>
+          <button data-days="30">30 天</button>
+        </div>
+        <div class="grid4" style="margin-top:10px">
+          <div class="stat"><b id="usTasks">—</b><span>任务</span></div>
+          <div class="stat"><b id="usRate">—</b><span>成功率</span></div>
+          <div class="stat"><b id="usCost">—</b><span>成本 (USD)</span></div>
+          <div class="stat"><b id="usTokens">—</b><span>Tokens</span></div>
+        </div>
+        <p class="note" style="margin-top:4px">统计口径：本 bot 全部会话</p>
+        <div class="bars" id="usBars"></div>
+        <div id="usBreakdown" class="muted">加载中…</div>
+      </div>
     </section>
 
     <section data-view="tasks">
@@ -234,6 +287,17 @@
       <div class="card">
         <h2>最近任务</h2>
         <div id="tkRecent" class="muted">加载中…</div>
+      </div>
+      <div class="card">
+        <h2>定时任务</h2>
+        <div id="tkCron" class="muted">加载中…</div>
+        <form class="inline" id="formCron" style="margin-top:10px">
+          <input type="text" id="inpCronSchedule" placeholder="*/5 * * * *" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="cron 表达式">
+          <input type="text" id="inpCronPrompt" placeholder="要定时执行的任务…" autocomplete="off" aria-label="任务内容">
+          <p class="err-line" id="cronErr" style="display:none"></p>
+          <button class="btn" type="submit" id="btnCronAdd">＋ 添加</button>
+        </form>
+        <p class="note" id="cronHint"></p>
       </div>
     </section>
 
@@ -263,6 +327,13 @@
 
     <section data-view="sessions">
       <div class="card">
+        <div class="chips" id="seSeg">
+          <button data-seg="engine" class="on">引擎会话</button>
+          <button data-seg="history">对话记录</button>
+        </div>
+      </div>
+      <div id="seEngine">
+      <div class="card">
         <div class="chips" id="seScope">
           <button data-scope="project" class="on">本项目</button>
           <button data-scope="all">全部</button>
@@ -272,6 +343,14 @@
         <h2 id="seTitle">会话</h2>
         <div id="seList" class="muted">加载中…</div>
         <button class="btn secondary" id="btnNewSession">🆕 新建会话</button>
+      </div>
+      </div>
+      <div id="seHistory" style="display:none">
+        <div class="card">
+          <button type="button" class="btn secondary" id="btnCvBack">← 返回对话列表</button>
+          <h2 id="cvTitle" style="margin-top:12px">对话记录</h2>
+          <div id="cvList" class="muted">加载中…</div>
+        </div>
       </div>
     </section>
 
@@ -481,6 +560,113 @@ function renderAttention() {
 
 $("ovAttention").addEventListener("click", () => showTab("interact"));
 
+// ── rendering: usage & cost ───────────────────────────────────────────
+// Refreshed on tab entry and on a range click, plus at most every 30s
+// (separately from the 2s state poll).
+const USAGE_POLL_MS = 30000;
+const usageState = { days: 7, at: 0, seq: 0 };
+
+function renderUsage(d) {
+  // "今日" is the calendar day; the wider ranges are a rolling window.
+  const stats = d.days === 1 ? d.today : d.range;
+  const total = stats.totalTasks;
+  set("usTasks", num(total));
+  set("usRate", total ? Math.round((stats.doneTasks / total) * 100) + "%" : "—");
+  set("usCost", usd(stats.totalCostUsd));
+  set("usTokens", num(stats.totalTokens));
+
+  // One bar per day of the range, oldest first. Days without tasks stay as
+  // empty slots so a quiet week is not squeezed out of the picture.
+  const byDate = new Map((d.daily || []).map((x) => [x.date, x]));
+  const maxCost = Math.max(0, ...[...byDate.values()].map((x) => x.totalCostUsd));
+  const box = $("usBars");
+  box.innerHTML = "";
+  const barMax = 60; // px of bar above the date label
+  const end = new Date();
+  end.setHours(0, 0, 0, 0);
+  const span = d.days === 1 ? 1 : d.days;
+  for (let i = span - 1; i >= 0; i--) {
+    const date = new Date(end.getTime() - i * 86400e3);
+    const key = date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0") + "-" + String(date.getDate()).padStart(2, "0");
+    const day = byDate.get(key);
+    const cost = day ? day.totalCostUsd : 0;
+    const col = document.createElement("div");
+    col.className = "col";
+    col.title = key + " · " + (day ? num(day.totalTasks) + " 个任务 · " + usd(cost) : "无任务");
+    const bar = document.createElement("i");
+    const h = maxCost > 0 && cost > 0 ? Math.max(2, Math.round((cost / maxCost) * barMax)) : 0;
+    bar.style.height = h + "px";
+    const label = document.createElement("span");
+    // With 30 bars only every 5th day gets a label.
+    const showLabel = d.days <= 7 || i % 5 === 0;
+    label.textContent = showLabel ? String(date.getMonth() + 1) + "/" + date.getDate() : "";
+    if (!showLabel) label.className = "off";
+    col.appendChild(bar);
+    col.appendChild(label);
+    box.appendChild(col);
+  }
+
+  const bd = $("usBreakdown");
+  bd.innerHTML = "";
+  bd.classList.remove("muted");
+  const maxOf = (rows) => Math.max(1, ...rows.map((r) => r.tasks));
+  const section = (title, rows, opts = { showCost: true }) => {
+    const h = document.createElement("div");
+    h.className = "bd-title";
+    h.textContent = title;
+    bd.appendChild(h);
+    if (!rows.length) {
+      const e = document.createElement("div");
+      e.className = "muted";
+      e.style.fontSize = "13px";
+      e.textContent = "暂无数据";
+      bd.appendChild(e);
+      return;
+    }
+    const top = rows.slice(0, 5);
+    const max = maxOf(top);
+    for (const r of top) {
+      const row = document.createElement("div");
+      row.className = "bd-row";
+      row.innerHTML = '<span class="k ellipsis">' + escapeHtml(r.key) + "</span>" +
+        '<div class="bar"><i style="width:' + Math.round((r.tasks / max) * 100) + '%"></i></div>' +
+        "<span>" + escapeHtml(num(r.tasks) + (opts.showCost ? " · " + usd(r.costUsd) : "")) + "</span>";
+      bd.appendChild(row);
+    }
+  };
+  section("按引擎", d.byEngine || []);
+  section("按模型", d.byModel || []);
+  section("工具 (次数)", (d.tools || []).slice(0, 5).map((t) => ({ key: t.tool, tasks: t.count })), { showCost: false });
+}
+
+async function loadUsage(force = false) {
+  if (expired) return;
+  // At most once per 30s unless the caller asks for a fresh read.
+  if (!force && Date.now() - usageState.at < USAGE_POLL_MS) return;
+  usageState.at = Date.now();
+  const seq = ++usageState.seq;
+  const days = usageState.days;
+  try {
+    const d = await api("/usage?days=" + days);
+    // A range click while in flight wins: drop a reply for the previous range.
+    if (seq !== usageState.seq) return;
+    if (tab === "overview") renderUsage(d);
+  } catch (err) {
+    if (seq === usageState.seq && tab === "overview") fail(err, "usBreakdown");
+  }
+}
+
+$("usRange").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button[data-days]");
+  if (!b) return;
+  const days = Number(b.dataset.days);
+  if (days === usageState.days) return;
+  usageState.days = days;
+  usageState.at = 0;
+  for (const x of $("usRange").querySelectorAll("button")) x.classList.toggle("on", x === b);
+  await loadUsage(true);
+});
+
 // ── rendering: tasks ──────────────────────────────────────────────────
 const STATUS_EMOJI = { done: "✅", error: "❌", aborted: "⏹", running: "▶️" };
 
@@ -657,6 +843,95 @@ async function loadLiveTrace() {
   }
 }
 
+// ── rendering: scheduled jobs (cron) ──────────────────────────────────
+async function loadCron() {
+  if (expired || tab !== "tasks") return;
+  try {
+    renderCron((await api("/cron")).jobs || []);
+  } catch (err) { fail(err, "tkCron"); }
+}
+
+function renderCronForm() {
+  const bound = !!state?.project;
+  $("btnCronAdd").disabled = !bound;
+  $("inpCronSchedule").disabled = !bound;
+  $("inpCronPrompt").disabled = !bound;
+  set("cronHint", bound ? "定时任务挂在当前项目上，按 cron 表达式自动运行。" : "先选择项目");
+}
+
+function cronError(message) {
+  const el = $("cronErr");
+  el.textContent = message || "";
+  el.style.display = message ? "" : "none";
+}
+
+function renderCron(jobs) {
+  const el = $("tkCron");
+  el.innerHTML = "";
+  el.classList.remove("muted");
+  if (!jobs.length) {
+    const e = document.createElement("div");
+    e.className = "empty";
+    e.textContent = "还没有定时任务";
+    el.appendChild(e);
+  }
+  for (const j of jobs) {
+    const item = document.createElement("div");
+    item.className = "item";
+    item.innerHTML = '<div class="title mono">' + escapeHtml(j.schedule) + (j.enabled ? "" : '<span class="badge-off">已停用</span>') + "</div>" +
+      '<div class="meta">' + escapeHtml(truncate(j.prompt, 40)) + "</div>" +
+      '<div class="meta">上次运行 ' + escapeHtml(j.lastRunAt ? relTime(j.lastRunAt) : "—") + "</div>" +
+      '<div class="actions">' +
+      '<span class="k">启用</span>' +
+      '<label class="switch"><input type="checkbox" aria-label="启用或停用这个定时任务"' + (j.enabled ? " checked" : "") + "><i></i></label>" +
+      '<button type="button" class="btn danger">删除</button></div>';
+    const toggle = item.querySelector("input");
+    toggle.onchange = async () => {
+      toggle.disabled = true;
+      try {
+        await api("/cron/toggle", { method: "POST", body: { id: j.id, enabled: toggle.checked } });
+        toast(toggle.checked ? "已启用" : "已停用");
+        haptic();
+      } catch (err) { fail(err, "tkCron"); }
+      await loadCron();
+    };
+    item.querySelector("button").onclick = async () => {
+      if (!(await confirmAction("删除这个定时任务？\n" + j.schedule + "\n" + truncate(j.prompt, 40)))) return;
+      try {
+        await api("/cron/delete", { method: "POST", body: { id: j.id } });
+        toast("已删除");
+        haptic();
+      } catch (err) { fail(err, "tkCron"); }
+      await loadCron();
+    };
+    el.appendChild(item);
+  }
+  renderCronForm();
+}
+
+$("formCron").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if (!state?.project) { toast("先选择项目"); return; }
+  const schedule = $("inpCronSchedule").value.trim();
+  const prompt = $("inpCronPrompt").value.trim();
+  if (!schedule || !prompt) { cronError("请填写 cron 表达式和任务内容"); return; }
+  const btn = $("btnCronAdd");
+  busy(btn, true);
+  cronError("");
+  try {
+    await api("/cron", { method: "POST", body: { schedule, prompt } });
+    $("inpCronSchedule").value = "";
+    $("inpCronPrompt").value = "";
+    toast("已添加定时任务");
+    haptic();
+  } catch (err) {
+    cronError(err.message);
+  } finally {
+    busy(btn, false);
+  }
+  await loadCron();
+});
+
 // ── rendering: projects ───────────────────────────────────────────────
 let projectsCache = null;
 
@@ -808,6 +1083,171 @@ $("seScope").addEventListener("click", async (ev) => {
   for (const x of $("seScope").querySelectorAll("button")) x.classList.toggle("on", x === b);
   await loadSessions();
 });
+
+// ── rendering: conversation history (per-session turn timeline) ────────
+let sessionSeg = "engine";   // "engine" (default) | "history"
+let cvSession = null;        // sessionId of the open timeline, null = list view
+let cvSeq = 0;
+/** Traces of expanded turns, keyed by turn (audit) id. */
+const cvTraces = new Map();
+
+/** Telegram's back button: shown only inside a timeline, hidden everywhere else. */
+function syncBackButton() {
+  if (!tg.BackButton) return;
+  try {
+    if (tab === "sessions" && sessionSeg === "history" && cvSession) tg.BackButton.show();
+    else tg.BackButton.hide();
+  } catch { /* optional */ }
+}
+
+function cvError(err) {
+  const el = $("cvList");
+  el.classList.remove("muted");
+  el.innerHTML = "";
+  const d = document.createElement("div");
+  d.className = "err-line";
+  d.textContent = err.message || String(err);
+  el.appendChild(d);
+}
+
+function renderConversationList(d) {
+  set("cvTitle", "对话记录");
+  const el = $("cvList");
+  el.innerHTML = "";
+  el.classList.remove("muted");
+  const ul = document.createElement("ul");
+  ul.className = "list";
+  for (const c of d.conversations) {
+    const li = document.createElement("li");
+    const b = document.createElement("button");
+    b.innerHTML = '<span class="cur">' + (c.current ? "● " : "") + "</span>" +
+      '<span class="main"><span class="ellipsis" style="display:block">' + escapeHtml(truncate(c.lastPrompt || "(无提示词)", 80)) + "</span>" +
+      '<span class="sub">' + c.tasks + " 条 · " + relTime(c.lastAt) + " · " + escapeHtml(short(c.sessionId, 8)) + "</span></span>";
+    b.onclick = () => openConversation(c.sessionId);
+    li.appendChild(b);
+    ul.appendChild(li);
+  }
+  el.appendChild(ul);
+  if (!d.conversations.length) {
+    const e = document.createElement("div");
+    e.className = "empty";
+    e.textContent = "还没有对话记录";
+    el.appendChild(e);
+  } else if (d.noSessionTasks) {
+    const n = document.createElement("p");
+    n.className = "note";
+    n.textContent = "另有 " + d.noSessionTasks + " 条任务未归属任何会话";
+    el.appendChild(n);
+  }
+}
+
+function durationWords(ms) {
+  if (ms == null) return "耗时 —";
+  if (ms < 1000) return "耗时 " + ms + " ms";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return "耗时 " + s + " 秒";
+  if (s < 3600) return "耗时 " + Math.floor(s / 60) + " 分 " + (s % 60) + " 秒";
+  return "耗时 " + Math.floor(s / 3600) + " 小时 " + Math.floor((s % 3600) / 60) + " 分";
+}
+
+function renderTimeline(sessionId, turns) {
+  set("cvTitle", "对话记录 · " + short(sessionId, 8));
+  const el = $("cvList");
+  el.innerHTML = "";
+  el.classList.remove("muted");
+  if (!turns.length) {
+    const e = document.createElement("div");
+    e.className = "empty";
+    e.textContent = "这个会话还没有对话记录";
+    el.appendChild(e);
+    return;
+  }
+  // Newest first: the endpoint returns oldest-first.
+  for (const t of [...turns].reverse()) {
+    const card = document.createElement("div");
+    card.className = "turn";
+    const tokens = t.inputTokens == null && t.outputTokens == null ? null : (t.inputTokens ?? 0) + (t.outputTokens ?? 0);
+    const facts = [t.engine || "claude", t.model, durationWords(t.durationMs), t.costUsd == null ? null : "成本 " + usd(t.costUsd),
+      tokens == null ? null : num(tokens) + " tok", t.contextUsagePct == null ? null : "ctx " + t.contextUsagePct + "%", relTime(t.startedAt)];
+    card.innerHTML = '<div class="item"><div class="title"><span class="badge">' + escapeHtml(t.status) + "</span>" +
+      escapeHtml(truncate(t.prompt, 200)) + "</div>" +
+      '<div class="meta">' + escapeHtml(facts.filter(Boolean).join(" · ")) + "</div>" +
+      ((t.tools || []).length ? '<div class="toolchips">' + t.tools.map((x) => "<span>" + escapeHtml(x) + "</span>").join("") + "</div>" : "") +
+      "</div>";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn secondary";
+    btn.textContent = "展开执行过程";
+    const out = document.createElement("div");
+    out.className = "trace";
+    out.style.display = "none";
+    btn.onclick = async () => {
+      const open = out.style.display !== "none";
+      out.style.display = open ? "none" : "";
+      btn.textContent = open ? "展开执行过程" : "收起执行过程";
+      if (open) return;
+      const cached = cvTraces.get(t.id);
+      if (cached) { renderTrace(out, cached); return; }
+      out.classList.add("muted");
+      out.textContent = "加载中…";
+      try {
+        const r = await api("/tasks/trace?id=" + encodeURIComponent(t.id));
+        const events = r.trace || [];
+        cvTraces.set(t.id, events);
+        renderTrace(out, events);
+      } catch (err) { fail(err, out); }
+    };
+    card.appendChild(btn);
+    card.appendChild(out);
+    el.appendChild(card);
+  }
+}
+
+async function loadConversations() {
+  if (expired || tab !== "sessions" || sessionSeg !== "history") return;
+  const seq = ++cvSeq;
+  const sessionId = cvSession;
+  $("btnCvBack").style.display = sessionId ? "" : "none";
+  syncBackButton();
+  try {
+    if (sessionId) {
+      const d = await api("/conversation?sessionId=" + encodeURIComponent(sessionId) + "&limit=200");
+      if (seq !== cvSeq) return;
+      renderTimeline(sessionId, d.turns || []);
+    } else {
+      const d = await api("/conversations");
+      if (seq !== cvSeq) return;
+      renderConversationList(d);
+    }
+  } catch (err) {
+    if (seq === cvSeq) cvError(err);
+  }
+}
+
+function openConversation(sessionId) { cvSession = sessionId; loadConversations(); }
+function closeConversation() { cvSession = null; loadConversations(); }
+
+$("seSeg").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-seg]");
+  if (!b || b.dataset.seg === sessionSeg) return;
+  sessionSeg = b.dataset.seg;
+  cvSession = null;
+  for (const x of $("seSeg").querySelectorAll("button")) x.classList.toggle("on", x === b);
+  const history = sessionSeg === "history";
+  $("seEngine").style.display = history ? "none" : "";
+  $("seHistory").style.display = history ? "" : "none";
+  $("cvList").innerHTML = "";
+  $("cvList").classList.remove("muted");
+  if (history) loadConversations();
+  else { syncBackButton(); loadSessions(); }
+});
+
+$("btnCvBack").addEventListener("click", closeConversation);
+if (tg.BackButton) {
+  tg.BackButton.onClick(() => {
+    if (tab === "sessions" && sessionSeg === "history" && cvSession) closeConversation();
+  });
+}
 
 $("btnNewSession").addEventListener("click", async () => {
   if (!(await confirmAction("新建会话？当前会话的上下文将不再延续（历史记录不会被删除）。"))) return;
@@ -1149,7 +1589,8 @@ function pollTick() {
   // Polling every 2s would also re-fetch the engine's model list (a CLI call
   // for some engines) and reset every list's scroll position, so those tabs
   // only refresh their state; they re-read on entry and after a mutation.
-  if (tab === "tasks") { loadTasks(); loadLiveTrace(); }
+  if (tab === "tasks") { loadTasks(); loadLiveTrace(); loadCron(); }
+  if (tab === "overview") loadUsage();
   if (tab === "interact") loadInteract();
 }
 
@@ -1158,11 +1599,13 @@ function showTab(name) {
   for (const b of document.querySelectorAll("nav button")) b.classList.toggle("active", b.dataset.tab === name);
   for (const v of document.querySelectorAll("[data-view]")) v.classList.toggle("active", v.dataset.view === name);
   loadState();
-  if (name === "tasks") { loadTasks(); loadLiveTrace(); }
+  if (name === "tasks") { loadTasks(); loadLiveTrace(); loadCron(); }
   else if (name === "projects") loadProjects();
-  else if (name === "sessions") loadSessions();
+  else if (name === "sessions") { syncBackButton(); if (sessionSeg === "history") loadConversations(); else loadSessions(); }
   else if (name === "engine") { renderEngines(); loadModels(); }
   else if (name === "interact") loadInteract();
+  else if (name === "overview") loadUsage();
+  if (name !== "sessions") syncBackButton();
 }
 
 document.querySelector("nav").addEventListener("click", (ev) => {

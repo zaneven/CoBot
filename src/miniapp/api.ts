@@ -9,7 +9,9 @@ import type { Registry } from "../registry/registry.js";
 import { describeWaitReason, parseWaitReason } from "../registry/concurrency.js";
 import { findAgentSession, listAgentModels, listAgentSessions, listAllAgentSessions } from "../driver/index.js";
 import { probeDshExecutable } from "../dsh/driver.js";
+import cron from "node-cron";
 import type { Api } from "grammy";
+import type { CronManager } from "../scheduler/cron.js";
 import { getVersion } from "../version.js";
 import { submitInteractive } from "../bot/runs.js";
 import { approvalManager } from "../bot/approval.js";
@@ -36,6 +38,8 @@ export interface MiniAppDeps {
   /** This bot's Telegram api, for `POST /prompt` and to update the Telegram
    *  side of an approval / dialog decided from the Mini App. */
   apiFor?: (botId: string) => Api | undefined;
+  /** The cron manager of a bot, to add / toggle / remove scheduled jobs. */
+  cronFor?: (botId: string) => CronManager | undefined;
 }
 
 export interface MiniAppRouter {
@@ -49,6 +53,9 @@ const SESSIONS_LIMIT = 20;
 const RECENT_LIMIT = 20;
 /** Longest prompt accepted by `POST /prompt`. */
 const MAX_PROMPT_CHARS = 8000;
+const CONVERSATION_PROMPT_CHARS = 80;
+const DEFAULT_USAGE_DAYS = 7;
+const MAX_USAGE_DAYS = 90;
 const ENGINES: readonly EngineBackend[] = ["claude", "opencode", "agy", "dsh"];
 
 export class MiniAppHttpError extends Error {
@@ -123,6 +130,27 @@ function engineDefaultModel(config: Config, engine: EngineBackend): string | und
 
 function shortId(id: string | null | undefined, n = 8): string | null {
   return id ? id.slice(0, n) : null;
+}
+
+/** A query-string integer, bounded to `lo..hi`; `fallback` when absent or not a number. */
+function clampInt(raw: string | null, fallback: number, lo: number, hi: number): number {
+  const n = Number(raw);
+  if (raw === null || raw.trim() === "" || !Number.isFinite(n)) return fallback;
+  return Math.min(hi, Math.max(lo, Math.trunc(n)));
+}
+
+/** The tool names behind an audit row's JSON `tools` column; `[]` when unparsable. */
+function parseTools(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((item) =>
+      typeof item === "string" ? item : String((item as { name?: string; tool?: string } | null)?.name || (item as { tool?: string })?.tool || item),
+    );
+  } catch {
+    return [];
+  }
 }
 
 /** Local midnight — the start of "today" for the stats card. */
@@ -249,6 +277,14 @@ export function createMiniAppRouter(deps: MiniAppDeps): MiniAppRouter {
   const apiFor = (ctx: Ctx) => deps.apiFor?.(ctx.auth.botId);
 
   const notFound = (res: ServerResponse) => json(res, 404, { error: "Not Found" });
+
+  /** The cron manager serving the caller's bot (undefined when none does),
+   *  after checking that job `id` belongs to the caller's own chat and bot. */
+  const ownCronManager = (ctx: Ctx, id: string): CronManager | undefined => {
+    const own = ctx.scoped.listCron(ctx.chatId).some((j) => j.id === id);
+    if (!own) throw new MiniAppHttpError(404, "cron job not found");
+    return deps.cronFor?.(ctx.auth.botId);
+  };
 
   return {
     async handle(req, res, url) {
@@ -389,6 +425,73 @@ export function createMiniAppRouter(deps: MiniAppDeps): MiniAppRouter {
                 return;
               }
               json(res, 200, { trace: ctx.scoped.getTraceEvents(id) });
+            });
+            return true;
+          case "conversations":
+            await guard(req, res, url, (ctx) => {
+              // Scoped to (botId, chatId) only — it also works with no project bound.
+              const { chatId, auth } = ctx;
+              const current = ctx.scoped.getBinding(chatId)?.sessionId ?? null;
+              json(res, 200, {
+                conversations: deps.store.listConversationSessions(chatId, auth.botId).map((c) => ({
+                  sessionId: c.sessionId,
+                  tasks: c.tasks,
+                  firstAt: c.firstAt,
+                  lastAt: c.lastAt,
+                  lastPrompt: c.lastPrompt.length > CONVERSATION_PROMPT_CHARS ? c.lastPrompt.slice(0, CONVERSATION_PROMPT_CHARS) + "…" : c.lastPrompt,
+                  current: c.sessionId === current,
+                })),
+                noSessionTasks: deps.store.countAuditWithoutSession(chatId, auth.botId),
+              });
+            });
+            return true;
+          case "conversation": {
+            await guard(req, res, url, (ctx) => {
+              const sessionId = (url.searchParams.get("sessionId") ?? "").trim();
+              if (!sessionId) throw new MiniAppHttpError(400, "missing sessionId");
+              const limit = clampInt(url.searchParams.get("limit"), 50, 1, 200);
+              const turns = deps.store.listAuditBySession(ctx.chatId, sessionId, limit, ctx.auth.botId).map((a) => ({
+                id: a.id,
+                prompt: a.prompt,
+                status: a.status,
+                engine: a.engine ?? null,
+                model: a.model ?? null,
+                costUsd: a.costUsd,
+                durationMs: a.durationMs,
+                inputTokens: a.inputTokens,
+                outputTokens: a.outputTokens,
+                contextUsagePct: a.contextUsagePct,
+                startedAt: a.startedAt,
+                endedAt: a.endedAt,
+                tools: parseTools(a.tools),
+              }));
+              json(res, 200, { sessionId, turns });
+            });
+            return true;
+          }
+          case "usage":
+            await guard(req, res, url, (ctx) => {
+              // Whole-bot figures (same scope as /admin/api/stats), not this chat's.
+              const days = clampInt(url.searchParams.get("days"), DEFAULT_USAGE_DAYS, 1, MAX_USAGE_DAYS);
+              // These three are not in Store.BOT_SCOPED_METHODS, so the bot id is passed explicitly.
+              const botId = ctx.auth.botId;
+              const range = deps.store.getAuditStats(ctx.now - days * 86400e3, botId);
+              json(res, 200, {
+                scope: "bot",
+                botId,
+                days,
+                today: deps.store.getAuditStats(startOfDayMs(ctx.now), botId),
+                range,
+                daily: deps.store.getDailyAnalytics(days, botId),
+                tools: deps.store.getToolUsageDistribution(botId),
+                byEngine: range.byEngine,
+                byModel: range.byModel,
+              });
+            });
+            return true;
+          case "cron":
+            await guard(req, res, url, (ctx) => {
+              json(res, 200, { jobs: ctx.scoped.listCron(ctx.chatId) });
             });
             return true;
           default:
@@ -567,6 +670,44 @@ export function createMiniAppRouter(deps: MiniAppDeps): MiniAppRouter {
           case "queue/drop":
             await guard(req, res, url, (ctx) => {
               json(res, 200, { dropped: ctx.registry.dropQueue(ctx.chatId) });
+            });
+            return true;
+          case "cron": {
+            await guard(req, res, url, (ctx, body) => {
+              // A scheduled job always runs in the chat's bound project.
+              const binding = requireBinding(ctx);
+              const schedule = typeof body.schedule === "string" ? body.schedule.trim() : "";
+              const manager = deps.cronFor?.(ctx.auth.botId);
+              // The manager's own validator, or node-cron's when no manager serves this bot.
+              const valid = manager ? manager.validate(schedule) : cron.validate(schedule);
+              if (!valid) throw new MiniAppHttpError(400, "invalid cron schedule");
+              const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+              if (!prompt) throw new MiniAppHttpError(400, "prompt must be a non-empty string");
+              if (!manager) throw new MiniAppHttpError(503, "cron manager unavailable");
+              json(res, 200, { job: manager.add(ctx.chatId, binding.projectPath, schedule, prompt) });
+            });
+            return true;
+          }
+          case "cron/toggle":
+            await guard(req, res, url, (ctx, body) => {
+              if (typeof body.id !== "string" || body.id === "") throw new MiniAppHttpError(400, "missing id");
+              if (typeof body.enabled !== "boolean") throw new MiniAppHttpError(400, "enabled must be a boolean");
+              // setCronEnabled is not bot-scoped in the store, but the id has just
+              // been checked against this chat's own jobs.
+              const manager = ownCronManager(ctx, body.id);
+              const id = body.id;
+              const ok = manager ? (body.enabled ? manager.enable(id) : manager.disable(id)) : true;
+              if (!ok) throw new MiniAppHttpError(404, "cron job not found");
+              if (!manager) ctx.scoped.setCronEnabled(id, body.enabled ? 1 : 0);
+              json(res, 200, { ok: true });
+            });
+            return true;
+          case "cron/delete":
+            await guard(req, res, url, (ctx, body) => {
+              if (typeof body.id !== "string" || body.id === "") throw new MiniAppHttpError(400, "missing id");
+              const manager = ownCronManager(ctx, body.id);
+              const removed = manager ? manager.remove(ctx.chatId, body.id) : ctx.scoped.deleteCron(ctx.chatId, body.id);
+              json(res, 200, { removed });
             });
             return true;
           default:

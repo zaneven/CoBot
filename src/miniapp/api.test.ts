@@ -518,3 +518,245 @@ test("admin server: loopback gate is a pure predicate; forwarded IPs are only tr
   assert.equal(resolveClientIp(peer("127.0.0.1")), "127.0.0.1");
   assert.equal(resolveClientIp({ socket: {}, headers: {} }), "127.0.0.1");
 });
+
+// ── P1 batch 2: usage / conversation history / scheduled jobs ─────────
+
+function auditRow(id: string, over: Partial<import("../store/db.js").AuditLog> = {}): import("../store/db.js").AuditLog {
+  return {
+    id, chatId: USER, sessionId: null, prompt: "prompt " + id, tools: "[]", status: "done", costUsd: 0.5,
+    durationMs: 1, inputTokens: 10, outputTokens: 5, contextUsagePct: 1, startedAt: Date.now(), endedAt: Date.now(), ...over,
+  };
+}
+
+/** A second bot ("other") on the same server; the Mini App caller is on "default". */
+async function withTwoBots<T>(fn: (args: Args & { other: Registry }) => Promise<T>): Promise<T> {
+  const roots = mkdtempSync(join(tmpdir(), "cobot-miniapp-"));
+  const store = new Store(":memory:");
+  const registry = new Registry(store);
+  const other = new Registry(store.forBot("other") as never);
+  const config = makeConfig([roots]);
+  config.telegramBots = [
+    { id: "default", token: TOKEN, allowedUsers: new Set([USER]) },
+    { id: "other", token: "other-dummy-token", allowedUsers: new Set([USER]) },
+  ];
+  const server = new AdminServer(config, store, registry, undefined, undefined, [registry, other] as never);
+  await server.start();
+  try {
+    return await fn({ base: `http://127.0.0.1:${server.getPort()}`, store, registry, roots, other });
+  } finally {
+    server.stop();
+    rmSync(roots, { recursive: true, force: true });
+  }
+}
+
+test("miniapp api: GET /usage returns whole-bot figures with scope, range, daily and tools", async () => {
+  await withServer(async ({ base, store }) => {
+    const r = await call(base, "/miniapp/api/usage?days=7");
+    assert.equal(r.status, 200);
+    const u = r.json as Record<string, any>;
+    assert.equal(u.scope, "bot");
+    assert.equal(u.botId, "default");
+    assert.equal(u.days, 7);
+    assert.equal(typeof u.today.totalTasks, "number");
+    assert.equal(typeof u.range.totalTasks, "number");
+    assert.ok(Array.isArray(u.range.byEngine));
+    assert.ok(Array.isArray(u.range.byModel));
+    assert.deepEqual(u.byEngine, u.range.byEngine);
+    assert.deepEqual(u.byModel, u.range.byModel);
+    assert.ok(Array.isArray(u.daily));
+    assert.ok(Array.isArray(u.tools));
+
+    // A task in another chat of the same bot counts (the scope is the bot).
+    store.insertAudit(auditRow("u1", { chatId: 999, tools: JSON.stringify(["Bash"]) }), "default");
+    const after = (await call(base, "/miniapp/api/usage?days=7")).json as any;
+    assert.equal(after.range.totalTasks, 1);
+    assert.equal(after.range.totalCostUsd, 0.5);
+    assert.deepEqual(after.tools, [{ tool: "Bash", count: 1 }]);
+
+    // days falls back to 7 and is clamped to 1..90.
+    assert.equal(((await call(base, "/miniapp/api/usage")).json as any).days, 7);
+    assert.equal(((await call(base, "/miniapp/api/usage?days=abc")).json as any).days, 7);
+    assert.equal(((await call(base, "/miniapp/api/usage?days=0")).json as any).days, 1);
+    assert.equal(((await call(base, "/miniapp/api/usage?days=9999")).json as any).days, 90);
+  });
+});
+
+test("miniapp api: /usage counts the caller's bot only, not other bots", async () => {
+  await withTwoBots(async ({ base, store }) => {
+    store.insertAudit(auditRow("mine", { chatId: 999, costUsd: 0.25 }), "default");
+    store.insertAudit(auditRow("theirs", { chatId: 999, costUsd: 9 }), "other");
+    const u = (await call(base, "/miniapp/api/usage")).json as any;
+    assert.equal(u.botId, "default");
+    assert.equal(u.range.totalTasks, 1, "the other bot's task is not counted");
+    assert.equal(u.range.totalCostUsd, 0.25);
+  });
+});
+
+test("miniapp api: GET /conversations and /conversation list a chat's sessions and turns", async () => {
+  await withServer(async ({ base, store, roots }) => {
+    // Works with no project bound: it only depends on the chat.
+    const empty = await call(base, "/miniapp/api/conversations");
+    assert.equal(empty.status, 200);
+    assert.deepEqual(empty.json, { conversations: [], noSessionTasks: 0 });
+
+    store.insertAudit(auditRow("cv1", {
+      sessionId: "sess-history-1", prompt: "x".repeat(120), tools: JSON.stringify(["Bash", "Read"]), costUsd: 0.02,
+      durationMs: 65_000, inputTokens: 100, outputTokens: 50, contextUsagePct: 12, engine: "claude", model: "claude-x",
+      startedAt: 1000, endedAt: 67_000,
+    }), "default");
+    store.insertAudit(auditRow("cv2", { prompt: "no session", tools: "not json", status: "error", costUsd: null, durationMs: null,
+      inputTokens: null, outputTokens: null, contextUsagePct: null, startedAt: 2000, endedAt: null }), "default");
+
+    const list = (await call(base, "/miniapp/api/conversations")).json as any;
+    assert.equal(list.conversations.length, 1);
+    assert.equal(list.conversations[0].sessionId, "sess-history-1");
+    assert.equal(list.conversations[0].tasks, 1);
+    assert.deepEqual([list.conversations[0].firstAt, list.conversations[0].lastAt], [1000, 1000]);
+    assert.equal(list.conversations[0].lastPrompt.length, 81, "80 chars plus the ellipsis");
+    assert.equal(list.conversations[0].current, false);
+    assert.equal(list.noSessionTasks, 1);
+
+    // The chat's bound session is flagged as current.
+    store.upsertBinding(USER, join(roots, "Alpha"), "sess-history-1");
+    assert.equal(((await call(base, "/miniapp/api/conversations")).json as any).conversations[0].current, true);
+
+    const d = (await call(base, "/miniapp/api/conversation?sessionId=sess-history-1")).json as any;
+    assert.equal(d.sessionId, "sess-history-1");
+    assert.equal(d.turns.length, 1);
+    assert.deepEqual(Object.keys(d.turns[0]).sort(), [
+      "contextUsagePct", "costUsd", "durationMs", "endedAt", "engine", "id", "inputTokens", "model", "outputTokens", "prompt", "startedAt", "status", "tools",
+    ]);
+    assert.deepEqual(d.turns[0].tools, ["Bash", "Read"]);
+    assert.equal(d.turns[0].durationMs, 65_000);
+    assert.equal(d.turns[0].costUsd, 0.02);
+
+    const missing = await call(base, "/miniapp/api/conversation");
+    assert.equal(missing.status, 400);
+    assert.equal((missing.json as any).error, "missing sessionId");
+    assert.equal((await call(base, "/miniapp/api/conversation?sessionId=%20")).status, 400);
+    // An unknown or foreign session is simply an empty timeline, never an error.
+    assert.deepEqual((await call(base, "/miniapp/api/conversation?sessionId=unknown")).json, { sessionId: "unknown", turns: [] });
+    // The limit is clamped, not rejected.
+    assert.equal(((await call(base, "/miniapp/api/conversation?sessionId=sess-history-1&limit=99999")).json as any).turns.length, 1);
+    assert.equal(((await call(base, "/miniapp/api/conversation?sessionId=sess-history-1&limit=0")).json as any).turns.length, 1);
+    assert.equal((await post(base, "/miniapp/api/conversation", {})).status, 404);
+  });
+});
+
+test("miniapp api: an unparsable tools column yields an empty tool list", async () => {
+  await withServer(async ({ base, store }) => {
+    store.insertAudit(auditRow("bad", { sessionId: "s-bad", tools: "not json" }), "default");
+    const d = (await call(base, "/miniapp/api/conversation?sessionId=s-bad")).json as any;
+    assert.deepEqual(d.turns[0].tools, []);
+  });
+});
+
+test("miniapp api: /conversations and /conversation are isolated per bot for the same chat id", async () => {
+  await withTwoBots(async ({ base, store }) => {
+    store.insertAudit(auditRow("iso-theirs", { sessionId: "s-iso" }), "other");
+    assert.deepEqual((await call(base, "/miniapp/api/conversations")).json, { conversations: [], noSessionTasks: 0 });
+    assert.deepEqual((await call(base, "/miniapp/api/conversation?sessionId=s-iso")).json, { sessionId: "s-iso", turns: [] });
+  });
+});
+
+test("miniapp api: POST /cron validates the schedule and needs a bound project; with no manager it is 503", async () => {
+  await withServer(async ({ base, store, roots }) => {
+    assert.deepEqual((await call(base, "/miniapp/api/cron")).json, { jobs: [] });
+
+    store.upsertBinding(USER, join(roots, "Alpha"), null);
+    // Validation runs first, so a bad schedule is reported as such.
+    const bad = await post(base, "/miniapp/api/cron", { schedule: "not a cron", prompt: "hello" });
+    assert.equal(bad.status, 400);
+    assert.deepEqual(bad.json, { error: "invalid cron schedule" });
+    assert.equal((await post(base, "/miniapp/api/cron", { schedule: "99 * * * *", prompt: "x" })).status, 400);
+    assert.equal((await post(base, "/miniapp/api/cron", { schedule: "*/5 * * * *", prompt: "   " })).status, 400);
+    assert.equal((await post(base, "/miniapp/api/cron", { prompt: "no schedule" })).status, 400);
+
+    // This server has no cron manager for the bot.
+    const noManager = await post(base, "/miniapp/api/cron", { schedule: "*/5 * * * *", prompt: "hello" });
+    assert.equal(noManager.status, 503);
+    assert.deepEqual(noManager.json, { error: "cron manager unavailable" });
+    assert.equal(store.listCron(USER).length, 0, "nothing was written");
+
+    store.clearBinding(USER);
+    const unbound = await post(base, "/miniapp/api/cron", { schedule: "*/5 * * * *", prompt: "hello" });
+    assert.equal(unbound.status, 400);
+    assert.match(String((unbound.json as any).error), /no project bound/);
+    assert.equal((await call(base, "/miniapp/api/cron", { method: "DELETE" })).status, 404);
+  });
+});
+
+test("miniapp api: /cron/toggle and /cron/delete — unknown id → 404; another chat's job counts as unknown", async () => {
+  await withServer(async ({ base, store }) => {
+    const own = { id: "job-mine", chatId: USER, projectPath: "/p", schedule: "0 9 * * *", prompt: "mine", claudeSessionId: null, enabled: 1, createdAt: 2, lastRunAt: null };
+    store.insertCron(own, "default");
+    // A real job that belongs to another chat.
+    store.insertCron({ ...own, id: "job-other-chat", chatId: 777, prompt: "theirs" }, "default");
+
+    const listed = (await call(base, "/miniapp/api/cron")).json as any;
+    assert.equal(listed.jobs.length, 1, "only this chat's jobs are listed");
+    assert.equal(listed.jobs[0].id, "job-mine");
+    assert.equal(listed.jobs[0].prompt, "mine");
+
+    const missing = await post(base, "/miniapp/api/cron/toggle", { id: "no-such-job", enabled: false });
+    assert.equal(missing.status, 404);
+    assert.match(String((missing.json as any).error), /not found/);
+    assert.equal((await post(base, "/miniapp/api/cron/toggle", { id: "job-other-chat", enabled: false })).status, 404);
+    assert.equal((await post(base, "/miniapp/api/cron/delete", { id: "no-such-job" })).status, 404);
+    assert.equal((await post(base, "/miniapp/api/cron/delete", { id: "job-other-chat" })).status, 404);
+    assert.equal(store.getCron("job-other-chat")!.enabled, 1, "the other chat's job was left alone");
+    assert.ok(store.getCron("job-other-chat"), "...and was not deleted");
+
+    assert.equal((await post(base, "/miniapp/api/cron/toggle", { id: "job-mine", enabled: "yes" })).status, 400);
+    assert.equal((await post(base, "/miniapp/api/cron/toggle", { enabled: true })).status, 400);
+    assert.equal((await post(base, "/miniapp/api/cron/delete", {})).status, 400);
+
+    // Without a manager, toggle and delete fall back to the store.
+    assert.deepEqual((await post(base, "/miniapp/api/cron/toggle", { id: "job-mine", enabled: false })).json, { ok: true });
+    assert.equal(store.getCron("job-mine")!.enabled, 0);
+    assert.deepEqual((await post(base, "/miniapp/api/cron/toggle", { id: "job-mine", enabled: true })).json, { ok: true });
+    assert.equal(store.getCron("job-mine")!.enabled, 1);
+
+    assert.deepEqual((await post(base, "/miniapp/api/cron/delete", { id: "job-mine" })).json, { removed: true });
+    assert.equal(store.getCron("job-mine"), undefined);
+    // The same id again is no longer this chat's job.
+    assert.equal((await post(base, "/miniapp/api/cron/delete", { id: "job-mine" })).status, 404);
+  });
+});
+
+test("miniapp api: with a cron manager, POST /cron schedules the job and delete stops it", async () => {
+  const roots = mkdtempSync(join(tmpdir(), "cobot-miniapp-"));
+  const store = new Store(":memory:");
+  const registry = new Registry(store);
+  const config = makeConfig([roots]);
+  const { CronManager } = await import("../scheduler/cron.js");
+  const manager = new CronManager(store, config, registry, { sendMessage: async () => ({ message_id: 1 }) } as never);
+  const server = new AdminServer(config, store, registry, manager);
+  await server.start();
+  try {
+    const base = `http://127.0.0.1:${server.getPort()}`;
+    store.upsertBinding(USER, join(roots, "Alpha"), null);
+    const added = await post(base, "/miniapp/api/cron", { schedule: "*/5 * * * *", prompt: "run tests" });
+    assert.equal(added.status, 200);
+    const job = (added.json as any).job;
+    assert.equal(job.prompt, "run tests");
+    assert.equal(job.projectPath, join(roots, "Alpha"));
+    assert.equal(job.enabled, 1);
+    assert.equal(manager.list(USER).length, 1, "the job is scheduled");
+
+    assert.equal((await post(base, "/miniapp/api/cron", { schedule: "99 * * * *", prompt: "x" })).status, 400);
+    assert.deepEqual((await post(base, "/miniapp/api/cron/toggle", { id: job.id, enabled: false })).json, { ok: true });
+    assert.equal(store.getCron(job.id)!.enabled, 0);
+    assert.equal(manager.list(USER).length, 1, "a disabled job stays in the list");
+    assert.deepEqual((await post(base, "/miniapp/api/cron/toggle", { id: job.id, enabled: true })).json, { ok: true });
+    assert.equal(store.getCron(job.id)!.enabled, 1);
+
+    assert.deepEqual((await post(base, "/miniapp/api/cron/delete", { id: job.id })).json, { removed: true });
+    assert.equal(store.getCron(job.id), undefined);
+    assert.equal(manager.list(USER).length, 0);
+  } finally {
+    manager.stopAll();
+    server.stop();
+    rmSync(roots, { recursive: true, force: true });
+  }
+});

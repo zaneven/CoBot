@@ -226,6 +226,32 @@ bootstrap`）执行：
 **未验证**：真实 Telegram 客户端里的审批/提问点击（需要让一个 interactive 模式任务真的挂起等审批），
 真机样式。
 
+### 5.7 P1 第二批（2026-12-17 已交付）
+
+| 能力 | 端点 / 位置 | 说明 |
+|---|---|---|
+| 对话记录 | `GET /miniapp/api/conversations`、`GET /miniapp/api/conversation?sessionId=&limit=` | 新 store 查询 `listConversationSessions(chatId, botId, limit)` / `listAuditBySession(chatId, sessionId, limit, botId)` / `countAuditWithoutSession`；会话 tab 加「引擎会话 / 对话记录」分段；时间线每轮带 engine/model/耗时/成本/tokens/ctx，可展开 `tasks/trace` |
+| 用量与成本 | `GET /miniapp/api/usage?days=7` | 口径 = **整 bot**（`scope: "bot"`，同 `/admin/api/stats`）；today/range/daily/byEngine/byModel/tools；总览 tab 底部卡片，今日/7天/30天切换 + 纯 CSS 柱状图，30s 节流 |
+| 定时任务 CRUD | `GET/POST /miniapp/api/cron`、`POST /miniapp/api/cron/toggle`、`POST /miniapp/api/cron/delete` | 新增 `cronFor(botId)`（接 `AdminServer.managerFor`）；add 需先绑定项目 + cron 表达式校验；toggle/delete 先做归属校验（不属于本 chat → 404）；任务 tab 底部区块（列表/启停/删除/新建） |
+
+验收（2026-12-17）：
+- 门禁：`typecheck` 0 错 / `npm test` **533 pass 0 fail**（521 → +12）/ `docs:check` 4 pass
+- 公网真实数据：`/usage?days=7` → `scope: bot`、今日 1 任务 $0.095、daily 1 天、byEngine/byModel、
+  tools 前 5（Bash 205 / Read 128 / Edit 99…）；`/conversations` → 20 条会话（`noSessionTasks: 234`）；
+  `/conversation?sessionId=…` → 该 session 的 turn（claude / od/deepseek-v4.1-flash / 29.8s / $0.095 /
+  18,413 tok / ctx 2%），`tasks/trace` 3 条事件；缺 sessionId → 400
+- cron CRUD 真跑：非法表达式 → 400；`0 0 29 2 *`（只在闰年 2/29 触发，安全）新建 → 列表 +1 → 停用 →
+  启用 → 删除 → 回到原有 1 条（Boss 那条 disabled 的 `0 2 * * *` 未被动过）；未知 id toggle/delete → 404
+- 浏览器（注入 stub）：总览用量卡、会话「对话记录」列表 → 时间线 → 展开执行过程（渲染出
+  `init`/`status`/`text` 事件）、任务页定时任务区块（列表 + 输入框 + 添加）都正常
+
+**修掉的两个前端缺陷**（浏览器验收发现，已修）：① 时间线里「展开执行过程」的内容 div 从未挂到 DOM
+（点了没反应）；② 「工具 (次数)」每行挂着 `$0.0000`（给 `section()` 加了 `showCost` 参数）。
+
+**未验证 / 注意**：用量柱状图只做了纯 CSS 高度，真机视觉未看；cron 新建的任务只验了增删改，没等到真的
+触发一次（下次触发要等 `0 2 * * *` 那条）；lazy 的 `read tcp` 502 偶发（隧道日志 3 次，均与 bot 停服窗口
+或页面刷新中断请求重合）。
+
 ---
 
 ## 6. 实施阶段与验收口径

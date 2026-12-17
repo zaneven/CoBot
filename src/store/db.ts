@@ -350,6 +350,10 @@ export class Store {
     "deleteCron",
     "insertAudit",
     "listAudit",
+    // listConversationSessions / listAuditBySession have another parameter
+    // after the optional botId, which does not fit the append-botId shape of
+    // forBot(); their callers pass the bot id explicitly.
+    "countAuditWithoutSession",
     "sumCostSince",
     "sumTokensSince",
     "enqueueTask",
@@ -862,6 +866,62 @@ export class Store {
     const rows = this.db
       .prepare("SELECT * FROM audit_logs WHERE bot_id = ? AND chat_id = ? ORDER BY started_at DESC LIMIT ?")
       .all(botId, chatId, limit) as Record<string, unknown>[];
+    return rows.map((r) => this.mapAudit(r));
+  }
+
+  /** This chat's conversations, one row per session id, most recently active
+   *  first (Mini App conversation timeline). Sessions with a NULL/empty id are
+   *  not conversations — count them with {@link countAuditWithoutSession}. */
+  listConversationSessions(chatId: number, botId: string = "default", limit = 20): Array<{
+    sessionId: string; tasks: number; firstAt: number; lastAt: number; lastPrompt: string;
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT
+           a.session_id AS sessionId,
+           COUNT(*) AS tasks,
+           MIN(a.started_at) AS firstAt,
+           MAX(a.started_at) AS lastAt,
+           (SELECT t2.prompt FROM audit_logs t2
+             WHERE t2.bot_id = a.bot_id AND t2.chat_id = a.chat_id AND t2.session_id = a.session_id
+             ORDER BY t2.started_at DESC, t2.id DESC LIMIT 1) AS lastPrompt
+         FROM audit_logs a
+         WHERE a.bot_id = ? AND a.chat_id = ? AND a.session_id IS NOT NULL AND a.session_id <> ''
+         GROUP BY a.session_id
+         ORDER BY lastAt DESC
+         LIMIT ?`,
+      )
+      .all(botId, chatId, limit) as Array<{ sessionId: string; tasks: number; firstAt: number; lastAt: number; lastPrompt: string | null }>;
+    return rows.map((r) => ({
+      sessionId: r.sessionId,
+      tasks: Number(r.tasks || 0),
+      firstAt: Number(r.firstAt || 0),
+      lastAt: Number(r.lastAt || 0),
+      lastPrompt: r.lastPrompt ?? "",
+    }));
+  }
+
+  /** Number of this chat's audit rows that carry no session id. */
+  countAuditWithoutSession(chatId: number, botId: string = "default"): number {
+    const r = this.db
+      .prepare("SELECT COUNT(*) AS c FROM audit_logs WHERE bot_id = ? AND chat_id = ? AND (session_id IS NULL OR session_id = '')")
+      .get(botId, chatId) as { c: number };
+    return r.c || 0;
+  }
+
+  /** The turns of one of this chat's sessions, oldest first. With more than
+   *  `limit` turns the newest ones are returned (still oldest first). */
+  listAuditBySession(chatId: number, sessionId: string, limit = 50, botId: string = "default"): AuditLog[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM (
+           SELECT a.* FROM audit_logs a
+           WHERE a.bot_id = ? AND a.chat_id = ? AND a.session_id = ?
+           ORDER BY a.started_at DESC, a.id DESC
+           LIMIT ?
+         ) ORDER BY started_at ASC, id ASC`,
+      )
+      .all(botId, chatId, sessionId, limit) as Record<string, unknown>[];
     return rows.map((r) => this.mapAudit(r));
   }
 

@@ -890,3 +890,89 @@ test("admin analytics: botId narrows stats/daily/audit/tools; undefined is uncha
   assert.deepEqual(store.listAllAuditLogs(50, 0, undefined), store.listAllAuditLogs(50, 0));
   assert.deepEqual(store.getToolUsageDistribution(undefined), store.getToolUsageDistribution());
 });
+
+// ── conversation timeline (Mini App) ──────────────────────────────────
+
+function audit(over: Partial<AuditLog> & Pick<AuditLog, "id" | "sessionId" | "prompt" | "startedAt">): AuditLog {
+  return {
+    chatId: 7, tools: JSON.stringify(["Bash"]), status: "done", costUsd: 0.1, durationMs: 1000,
+    inputTokens: 10, outputTokens: 5, contextUsagePct: 5, endedAt: null, ...over,
+  };
+}
+
+test("listConversationSessions groups a chat's audit rows by session, most recently active first", () => {
+  store.insertAudit(audit({ id: "c1", sessionId: "s-old", prompt: "first turn", startedAt: 100 }));
+  store.insertAudit(audit({ id: "c2", sessionId: "s-old", prompt: "latest old turn", startedAt: 300 }));
+  store.insertAudit(audit({ id: "c3", sessionId: "s-new", prompt: "newest session", startedAt: 500 }));
+  // No session id: not a conversation.
+  store.insertAudit(audit({ id: "c4", sessionId: null, prompt: "no session", startedAt: 900 }));
+  store.insertAudit(audit({ id: "c5", sessionId: "", prompt: "empty session", startedAt: 901 }));
+
+  const list = store.listConversationSessions(7);
+  assert.deepEqual(list.map((c) => [c.sessionId, c.tasks, c.lastPrompt]), [
+    ["s-new", 1, "newest session"],
+    ["s-old", 2, "latest old turn"],
+  ]);
+  assert.deepEqual([list[1]!.firstAt, list[1]!.lastAt], [100, 300]);
+  assert.equal(store.countAuditWithoutSession(7), 2);
+
+  assert.deepEqual(store.listConversationSessions(7, "default", 1).map((c) => c.sessionId), ["s-new"], "limit applies");
+  assert.deepEqual(store.listConversationSessions(8), [], "another chat sees nothing");
+});
+
+test("listConversationSessions and listAuditBySession are isolated per chat and per bot", () => {
+  const alpha = store.forBot("alpha");
+  store.insertAudit(audit({ id: "d1", sessionId: "s1", prompt: "default bot", startedAt: 100 }));
+  store.insertAudit(audit({ id: "d2", chatId: 8, sessionId: "s1", prompt: "other chat", startedAt: 200 }));
+  alpha.insertAudit(audit({ id: "d3", sessionId: "s1", prompt: "alpha bot", startedAt: 300 }));
+
+  // Both queries take the bot id explicitly (their signatures are not forBot-shaped).
+  assert.deepEqual(store.listConversationSessions(7).map((c) => c.lastPrompt), ["default bot"]);
+  assert.deepEqual(store.listConversationSessions(7, "alpha").map((c) => c.lastPrompt), ["alpha bot"]);
+  assert.deepEqual(store.listConversationSessions(8).map((c) => c.lastPrompt), ["other chat"]);
+
+  assert.deepEqual(store.listAuditBySession(7, "s1").map((a) => a.id), ["d1"]);
+  assert.deepEqual(store.listAuditBySession(7, "s1", 50, "alpha").map((a) => a.id), ["d3"]);
+  assert.deepEqual(store.listAuditBySession(8, "s1").map((a) => a.id), ["d2"]);
+  assert.deepEqual(store.listAuditBySession(7, "nope"), []);
+});
+
+test("the conversation queries are not bot-scoped through forBot: omitting the bot id reads the default bot", () => {
+  const alpha = store.forBot("alpha");
+  store.insertAudit(audit({ id: "e1", sessionId: "s1", prompt: "default bot", startedAt: 100 }), "default");
+  alpha.insertAudit(audit({ id: "e2", sessionId: "s1", prompt: "alpha bot", startedAt: 200 }));
+  // A caller that forgets the bot id gets the default bot's rows, never another bot's.
+  assert.deepEqual(alpha.listConversationSessions(7).map((c) => c.lastPrompt), ["default bot"]);
+  assert.deepEqual(alpha.listAuditBySession(7, "s1").map((a) => a.id), ["e1"]);
+});
+
+test("listAuditBySession returns a session's turns oldest first, fully mapped, and keeps the newest when over the limit", () => {
+  const turns = [500, 100, 300, 200, 400].map((startedAt, i) =>
+    audit({ id: "t" + startedAt, sessionId: "s1", prompt: "turn " + i, startedAt, endedAt: startedAt + 5, engine: "opencode", model: "m-1" }),
+  );
+  for (const t of turns) store.insertAudit(t);
+  // A different session and a sessionless row in the same chat are left out.
+  store.insertAudit(audit({ id: "other", sessionId: "s2", prompt: "other session", startedAt: 50 }));
+  store.insertAudit(audit({ id: "none", sessionId: null, prompt: "no session", startedAt: 50 }));
+
+  const all = store.listAuditBySession(7, "s1");
+  assert.deepEqual(all.map((a) => a.startedAt), [100, 200, 300, 400, 500]);
+  const first = all[0]!;
+  assert.equal(first.id, "t100");
+  assert.equal(first.prompt, "turn 1");
+  assert.equal(first.engine, "opencode");
+  assert.equal(first.model, "m-1");
+  assert.equal(first.costUsd, 0.1);
+  assert.equal(first.durationMs, 1000);
+  assert.equal(first.inputTokens, 10);
+  assert.equal(first.outputTokens, 5);
+  assert.equal(first.contextUsagePct, 5);
+  assert.equal(first.endedAt, 105);
+  assert.equal(first.chatId, 7);
+  assert.equal(first.botId, "default");
+  assert.equal(first.sessionId, "s1");
+  assert.deepEqual(JSON.parse(first.tools), ["Bash"]);
+
+  // Over the limit: the newest turns are kept, still oldest first.
+  assert.deepEqual(store.listAuditBySession(7, "s1", 2).map((a) => a.startedAt), [400, 500]);
+});
