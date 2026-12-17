@@ -263,7 +263,10 @@ test("miniapp api: project/new validates the name, creates + git-inits the direc
     assert.equal(existsSync(join(roots, "My-New-Project", ".git")), true);
     assert.equal(store.getBinding(USER)!.projectPath, join(roots, "My-New-Project"));
 
-    assert.equal((await post(base, "/miniapp/api/project/new", { name: "my new project" })).status, 409);
+    // Re-create with the exact same name: the cleaned directory name must match
+    // byte-for-byte so the 409 check does not depend on the filesystem being
+    // case-insensitive (macOS is, Linux CI is not).
+    assert.equal((await post(base, "/miniapp/api/project/new", { name: "My New Project" })).status, 409);
   });
 });
 
