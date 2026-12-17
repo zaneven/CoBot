@@ -82,7 +82,7 @@ npm run docs:check    # 文档与代码一致性门禁（命令/CHANGELOG/配置
 
 ## 发布流程
 
-项目遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 与 [语义化版本](https://semver.org/spec/v2.0.0.html)。**仓库目前没有 git tag**，版本号只体现在 `package.json` 与 `CHANGELOG.md` 里。
+项目遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 与 [语义化版本](https://semver.org/spec/v2.0.0.html)。**从 `v0.3.0` 起每次发版打 annotated tag**（`v0.2.0` 之前只有 `package.json` 与 `CHANGELOG.md` 里的版本号）。
 
 发布时三处必须一致：**git tag 名**、**`package.json` 的 `version`**、**`CHANGELOG.md` 里的 `## [x.y.z]` 小节**。tag 不加 `v` 前缀以外的变体，一次只发一个版本。
 

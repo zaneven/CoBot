@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-17
+
 ### Added
 
 - **Session summary in the Mini App**: every row of both session lists (引擎会话 / 对话记录) gets a summary button that opens the last 8 turns of that session — the user's prompt and the agent's **text reply only** (tool calls, tool results and thinking are dropped; replies are capped at 1500 chars with a `truncated` flag). New endpoint `GET /miniapp/api/summary?sessionId=&limit=`.
