@@ -7,7 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added:
+## [0.3.1] - 2026-12-17
+
+### Added
+
 - Docs gate: "code changed since the last release tag → CHANGELOG `[Unreleased]` has entries". `npm run docs:check` now fails when `src/`, `scripts/` or `package.json` changed since the previous `v*` tag and the `[Unreleased]` section has no entries.
 
 ## [0.3.0] - 2026-12-17
