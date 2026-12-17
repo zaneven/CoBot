@@ -80,6 +80,11 @@ npm test
 npm run docs:check    # 文档与代码一致性门禁（命令/CHANGELOG/配置键）
 ```
 
+**pre-push 钩子**：仓库带 `.githooks/pre-push`（agent-kit 风格），每次 `git push` 前自动跑
+`npm run docs:check` → `npm test`，红着推不上去；需要临时绕过用 `git push --no-verify`。
+钩子靠 `git config core.hooksPath .githooks` 生效 —— 新克隆的工作区要执行一次这条命令（CI 不受影响，
+CI 里的 `npm test` 已经包含同一道门禁）。
+
 ## 发布流程
 
 项目遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 与 [语义化版本](https://semver.org/spec/v2.0.0.html)。**从 `v0.3.0` 起每次发版打 annotated tag**（`v0.2.0` 之前只有 `package.json` 与 `CHANGELOG.md` 里的版本号）。

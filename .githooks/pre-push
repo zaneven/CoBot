@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+#
+# pre-push hook — agent-kit style, adapted for CoBot (node mode).
+#
+# Blocks a push when the documentation contract is broken. It never stages,
+# commits, tags or pushes anything itself.
+#
+# CoBot's gate is the Node test-runner one (`npm run docs:check`, i.e.
+# src/docs/consistency.test.ts), not agent-kit's scripts/docs-gate.mjs, so the
+# order here is: docs gate → full `npm test` (which includes the gate again).
+#
+# Bypass for one push (use deliberately): git push --no-verify
+
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "${ROOT}"
+
+echo "[pre-push] documentation contract gate"
+npm run docs:check
+
+echo "[pre-push] npm test"
+npm test
