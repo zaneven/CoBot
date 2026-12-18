@@ -204,6 +204,39 @@
   .trace .ev.ev-text { display: flex; align-items: flex-start; gap: 2px; white-space: normal; }
   .trace .ev.ev-text > .tag { flex: none; margin-top: 1px; }
   .trace .ev.ev-text > .md { flex: 1; min-width: 0; }
+  /* Steps in between (tool calls, thinking): one folded group per stretch, a one-line summary. */
+  .trace .ev-run { margin: 4px 0; }
+  .trace .ev-run > summary {
+    list-style: none; display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 2px;
+    cursor: pointer; color: var(--hint); font-size: 12px; line-height: 18px; user-select: none;
+  }
+  .trace .ev-run > summary::-webkit-details-marker { display: none; }
+  .trace .ev-run > summary .chev { display: inline-flex; transition: transform .15s; }
+  .trace .ev-run[open] > summary .chev { transform: rotate(90deg); }
+  .trace .ev-run > .run-body { margin: 0 0 6px 2px; padding-left: 10px; border-left: 2px solid var(--line); }
+  .trace .ev-run > .run-body > .ev:last-child { border-bottom: 0; }
+  .trace .quiet { color: var(--hint); font-size: 12px; }
+
+  /* Project list: one folded line per project; the path and the switch button appear when open. */
+  ul.list details.proj { border-bottom: 1px solid var(--bg); }
+  ul.list details.proj:last-child { border-bottom: 0; }
+  ul.list details.proj > summary { list-style: none; display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 14px; cursor: pointer; }
+  ul.list details.proj > summary::-webkit-details-marker { display: none; }
+  ul.list details.proj > summary .chev { margin-left: auto; color: var(--hint); display: inline-flex; transition: transform .15s; }
+  ul.list details.proj[open] > summary .chev { transform: rotate(90deg); }
+  ul.list details.proj > .proj-body { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 0 14px 12px 38px; }
+  ul.list .proj-body .sub { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+
+  /* A dropdown that looks like the text inputs; the chevron is drawn beside it so it follows the theme. */
+  .sel-wrap { position: relative; }
+  select {
+    width: 100%; min-height: 44px; padding: 10px 38px 10px 12px; border-radius: 12px; appearance: none; -webkit-appearance: none;
+    border: 1px solid var(--line-strong); background: var(--secondary-bg); color: var(--text); font: inherit; font-size: 15px;
+    text-overflow: ellipsis;
+  }
+  select:focus { border-color: var(--button); outline: none; }
+  .sel-wrap .sel-chev { position: absolute; right: 13px; top: 50%; transform: translateY(-50%); display: inline-flex; color: var(--hint); pointer-events: none; }
+  .trace .ev-run .chev .ic, ul.list details.proj .chev .ic, .sel-chev .ic { width: 16px; height: 16px; }
 
   textarea {
     min-height: 88px; resize: none;
@@ -470,22 +503,26 @@
 
     <section data-view="projects">
       <div class="card">
+        <h2>新建项目</h2>
+        <form class="inline" id="formNew">
+          <input type="text" id="inpNew" placeholder="项目名称（在第一个 devRoot 下创建）" autocomplete="off">
+          <button class="btn" type="submit"><svg class="ic" aria-hidden="true"><use href="#ic-plus"/></svg>新建并切换</button>
+        </form>
+        <p class="note" id="newRootHint"></p>
+      </div>
+      <div class="card">
         <h2>项目</h2>
         <div id="prList" class="muted">加载中…</div>
         <p class="note">切换项目会重置当前会话。</p>
         <button class="btn danger" id="btnUnbind" style="display:none">解绑当前项目</button>
       </div>
       <div class="card">
-        <h2>新建项目</h2>
-        <form class="inline" id="formNew">
-          <input type="text" id="inpNew" placeholder="项目名称（在第一个 devRoot 下创建）" autocomplete="off">
-          <button class="btn" type="submit"><svg class="ic" aria-hidden="true"><use href="#ic-plus"/></svg>新建并切换</button>
-        </form>
-      </div>
-      <div class="card">
-        <h2>按路径绑定</h2>
+        <h2>按目录绑定</h2>
         <form class="inline" id="formBind">
-          <input type="text" id="inpBind" placeholder="/path/to/project" autocomplete="off">
+          <div class="sel-wrap">
+            <select id="selBind" aria-label="要绑定的项目目录"></select>
+            <span class="sel-chev" aria-hidden="true"><svg class="ic"><use href="#ic-chevron"/></svg></span>
+          </div>
           <button class="btn secondary" type="submit">绑定</button>
         </form>
         <p class="note" id="prRoots"></p>
@@ -883,19 +920,91 @@ const TITLES = {
 };
 const DATA_ST = new Set(["done", "error", "aborted", "running"]);
 
-function traceEventHtml(ev) {
-  const type = ev.eventType || "status";
-  let data = ev.eventData;
-  try { const p = JSON.parse(data); if (typeof p === "string") data = p; else if (p && typeof p === "object") data = JSON.stringify(p, null, 0); } catch { /* keep raw */ }
-  if (data == null) data = "";
-  const body = typeof data === "string" ? data : JSON.stringify(data);
-  const cls = type === "thinking" ? "thinking" : type === "tool" || type === "toolResult" ? type : "";
-  const tag = type === "status" ? "" : '<span class="tag">' + type + "</span>";
-  if (type === "text") {
-    // The reply text, whole, as Markdown.
-    return '<div class="ev ev-text"><span class="tag">text</span><div class="md">' + mdToHtml(body) + "</div></div>";
+// One parsed eventData. A string that is not JSON is read as plain text, so a
+// reply is never lost because of its shape; anything else gives an empty object.
+function tracePayload(ev) {
+  const raw = ev && typeof ev.eventData === "string" ? ev.eventData : "";
+  try {
+    const p = JSON.parse(raw);
+    return p && typeof p === "object" ? p : { content: typeof p === "string" ? p : "" };
+  } catch { return { content: raw }; }
+}
+
+// Events → what a reader should see, in order: the reply text as it comes, and
+// the steps in between (tool calls, thinking) as one folded group per stretch.
+// status, init and todos events are left out; a tool result is counted, not shown.
+// Pure: no DOM here, so it can be run on its own.
+function traceDigest(events) {
+  const blocks = [];
+  let steps = [], tools = 0, think = 0, results = 0;
+  const flush = () => {
+    if (steps.length || results) blocks.push({ kind: "run", steps, tools, thinking: think, results });
+    steps = []; tools = 0; think = 0; results = 0;
+  };
+  for (const ev of events) {
+    if (!ev) continue;
+    const type = ev.eventType;
+    const d = tracePayload(ev);
+    if (type === "text") {
+      if (typeof d.content !== "string" || !d.content.trim()) continue;
+      flush();
+      blocks.push({ kind: "text", content: d.content });
+    } else if (type === "thinking") {
+      const t = typeof d.content === "string" ? d.content.trim() : "";
+      if (!t) continue;
+      steps.push({ kind: "thinking", text: truncate(t.replace(/\s+/g, " "), 300) });
+      think++;
+    } else if (type === "tool") {
+      tools++;
+      steps.push({
+        kind: "tool",
+        name: typeof d.name === "string" && d.name ? d.name : "tool",
+        text: typeof d.summary === "string" ? d.summary.trim() : "",
+      });
+    } else if (type === "toolResult") {
+      results++;
+    }
   }
-  return '<div class="ev ' + cls + '">' + tag + escapeHtml(truncate(body, 2000)) + "</div>";
+  flush();
+  return blocks;
+}
+
+const runSummaryText = (b) => {
+  const parts = ["中间过程"];
+  const n = b.steps.length;
+  parts.push(n ? n + " 步" : n + " 条");
+  const inner = [];
+  if (b.tools) inner.push("工具 " + b.tools + " 次");
+  if (b.thinking) inner.push("思考 " + b.thinking + " 次");
+  if (b.results) inner.push("返回 " + b.results + " 条");
+  return parts.join(" · ") + (inner.length ? "（" + inner.join("，") + "）" : "");
+};
+
+function runHtml(b, open) {
+  let html = '<details class="ev-run"' + (open ? " open" : "") + '><summary>' + escapeHtml(runSummaryText(b)) +
+    '<span class="chev">' + ICON("chevron") + "</span></summary>" + '<div class="run-body">';
+  for (const s of b.steps) {
+    if (s.kind === "thinking") html += '<div class="ev thinking">思考：' + escapeHtml(s.text) + "</div>";
+    else html += '<div class="ev tool"><span class="tag">' + escapeHtml(s.name) + "</span>" + escapeHtml(s.text) + "</div>";
+  }
+  if (!b.steps.length && b.results) html += '<div class="ev quiet">工具返回 ' + b.results + " 条，内容已省略</div>";
+  return html + "</div></details>";
+}
+
+function renderTrace(el, events, label) {
+  el.classList.remove("muted");
+  el.innerHTML = "";
+  const blocks = traceDigest(Array.isArray(events) ? events.slice(-MAX_TRACE_EVENTS) : []);
+  if (!blocks.length) { el.textContent = label || "还没有执行记录"; return; }
+  let html = "";
+  blocks.forEach((b, i) => {
+    // The steps after the last reply are open by default: a running task shows what it is doing.
+    html += b.kind === "text"
+      ? '<div class="ev ev-text"><span class="tag">text</span><div class="md">' + mdToHtml(b.content) + "</div></div>"
+      : runHtml(b, i === blocks.length - 1);
+  });
+  el.innerHTML = html;
+  el.scrollTop = el.scrollHeight;
 }
 function truncate(s, n) { return s.length > n ? s.slice(0, n) + "…" : s; }
 function escapeHtml(s) {
@@ -1069,15 +1178,6 @@ function mdToHtml(src) {
   // Held pieces (code, links) go back in; a piece may hold another, so repeat until none is left.
   while (/\u0000\d+\u0000/.test(html)) html = html.replace(/\u0000(\d+)\u0000/g, (m, n) => slots[Number(n)]);
   return html;
-}
-
-function renderTrace(el, events, label) {
-  el.classList.remove("muted");
-  el.innerHTML = "";
-  const shown = events.slice(-MAX_TRACE_EVENTS);
-  if (!shown.length) { el.textContent = label || "还没有执行记录"; return; }
-  for (const ev of shown) el.insertAdjacentHTML("beforeend", traceEventHtml(ev));
-  el.scrollTop = el.scrollHeight;
 }
 
 function renderActive(active, live) {
@@ -1317,29 +1417,59 @@ $("formCron").addEventListener("submit", async (ev) => {
 
 // ── rendering: projects ───────────────────────────────────────────────
 let projectsCache = null;
+// Paths of the projects whose line is open; they stay open when the list is drawn again.
+const expandedProjects = new Set();
+const seenProjects = new Set();
 
 function renderProjects(data) {
   projectsCache = data;
   const el = $("prList");
   el.innerHTML = "";
   el.classList.remove("muted");
-  if (!data.projects.length) el.appendChild(emptyNode("devRoots 下还没有项目，在下方新建一个", "folder")); else {
+  if (!data.projects.length) el.appendChild(emptyNode("devRoots 下还没有项目，点上方「新建项目」建一个", "folder")); else {
     const ul = document.createElement("ul");
     ul.className = "list";
     for (const p of data.projects) {
-      const li = document.createElement("li");
-      const b = document.createElement("button");
-      b.innerHTML = '<span class="cur">' + (p.current ? ICON("done") : "") + "</span>" +
-        '<span class="main"><span class="ellipsis" style="display:block">' + escapeHtml(p.name) + "</span>" +
-        '<span class="sub mono">' + escapeHtml(p.path) + "</span></span>";
-      b.onclick = () => switchProject(p);
-      li.appendChild(b);
-      ul.appendChild(li);
+      // The current project opens by itself the first time it is seen.
+      if (p.current && !seenProjects.has(p.path)) expandedProjects.add(p.path);
+      seenProjects.add(p.path);
+      const d = document.createElement("details");
+      d.className = "proj";
+      d.dataset.path = p.path;
+      d.open = expandedProjects.has(p.path);
+      d.innerHTML = '<summary><span class="cur">' + (p.current ? ICON("done") : "") + "</span>" +
+        '<span class="main"><span class="ellipsis" style="display:block">' + escapeHtml(p.name) + "</span></span>" +
+        '<span class="chev">' + ICON("chevron") + "</span></summary>" +
+        '<div class="proj-body"><span class="sub mono">' + escapeHtml(p.path) + "</span></div>";
+      const body = d.querySelector(".proj-body");
+      if (p.current) {
+        const b = document.createElement("button");
+        b.className = "btn secondary";
+        b.disabled = true;
+        b.textContent = "当前项目";
+        body.appendChild(b);
+      } else {
+        const b = document.createElement("button");
+        b.className = "btn";
+        b.textContent = "切换到此项目";
+        b.onclick = () => switchProject(p);
+        body.appendChild(b);
+      }
+      d.addEventListener("toggle", () => { if (d.open) expandedProjects.add(p.path); else expandedProjects.delete(p.path); });
+      ul.appendChild(d);
     }
     el.appendChild(ul);
   }
   $("btnUnbind").style.display = data.current ? "" : "none";
   $("prRoots").textContent = data.devRoots.length ? "允许的根目录：" + data.devRoots.join("、") : "未配置 devRoots";
+  $("newRootHint").textContent = data.devRoots.length ? "在 " + data.devRoots[0] + " 下建目录。" : "未配置 devRoots，暂时不能新建。";
+  // The dropdown holds every project, sorted by name; what was chosen stays chosen while it is still in the list.
+  const sel = $("selBind");
+  const keep = sel.value;
+  sel.innerHTML = '<option value="">选择要绑定的项目目录…</option>' +
+    [...data.projects].sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))
+      .map((p) => '<option value="' + escapeHtml(p.path) + '">' + escapeHtml(p.name) + " · " + escapeHtml(p.path) + "</option>").join("");
+  sel.value = data.projects.some((p) => p.path === keep) ? keep : "";
 }
 
 async function switchProject(p) {
@@ -1380,14 +1510,14 @@ $("formNew").addEventListener("submit", async (ev) => {
 
 $("formBind").addEventListener("submit", async (ev) => {
   ev.preventDefault();
-  const input = $("inpBind");
-  const path = input.value.trim();
-  if (!path) { toast("请输入路径"); return; }
+  const sel = $("selBind");
+  const path = sel.value;
+  if (!path) { toast("请选择项目目录"); return; }
   if (!(await confirmAction("绑定到 " + path + "？会重置当前会话。"))) return;
   try {
     const r = await api("/bind", { method: "POST", body: { path } });
     state = r.state;
-    input.value = "";
+    sel.value = "";
     toast("已绑定");
     await refresh();
   } catch (err) { fail(err, "prList"); }
