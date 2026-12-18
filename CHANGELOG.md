@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-18
+
 ### Changed
 
 - Mini App **任务** execution trace is now a readable stream instead of raw JSON lines: only the assistant's reply text is shown (as Markdown), and everything in between — tool calls, thinking — is folded into one collapsed group per stretch with a one-line summary (`中间过程 · 12 步（工具 10 次，思考 2 次）`); the group after the last reply is open by default, so a running task still shows what it is doing. `status`, `init` and `todos` events and the content of tool results are no longer displayed.
